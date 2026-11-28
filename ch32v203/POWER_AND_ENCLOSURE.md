@@ -2,9 +2,65 @@
 
 These are design and test notes, not a field-ready power design. Numbers from a
 chip or battery datasheet are not a measurement of the complete logger. The
-default field firmware requests STOP mode between events, but this has not yet
-been verified by current measurement. It leaves the SD card powered. The optional
-USB diagnostic build keeps the MCU and USB awake.
+default field firmware requests STOP with the MCU's low-power regulator and
+normal RAM retention voltage between events. Bench comparisons
+below showed reduced idle current while retaining switch wake; long-term
+deployment reliability remains unverified. It leaves the SD card powered.
+The optional USB diagnostic build keeps the MCU and USB awake.
+
+## Idle-current results at a glance
+
+These are user-reported, approximate **whole-board** idle currents, including
+the board regulator and any inserted card. The historical Gigastone tests
+used PPK2 at the 5 V header; the November 27–28 reports followed the same
+requested setup but did not always restate voltage or card model. These are settled
+readings after startup/activity, not startup peaks or charge measurements.
+
+| Firmware / sleep configuration | SD card | RTC and sensor wake | Settled idle current |
+| --- | --- | --- | ---: |
+| **Minimal STANDBY, no SD initialization, RAM retention off** | **Absent** | **Both off** | **32 µA** |
+| Same minimal STANDBY | Gigastone 32 GB, uninitialized | Both off | ~1,000 µA |
+| Initialize card, then STANDBY | Gigastone 32 GB | Both off | 1,140 µA |
+| Initialize card, then STOP with normal internal regulator | Gigastone 32 GB | Both off | 1,100 µA |
+| Same STOP test, with logger-like GPIO settings | Gigastone 32 GB | Both off | 1,090 µA |
+| Earlier normal logger, before WFE sleep-sequence correction | Gigastone 32 GB | Both enabled | 1,950 µA |
+| Temporary WFI logger experiment | Gigastone 32 GB | RTC enabled; PA0 wake failed | 1,070 µA |
+| Corrected WFE logger experiment | Gigastone 32 GB | Both enabled; PA0 wake worked | 1,050 µA |
+| Normal logger with corrected WFE sequence | Gigastone 32 GB | Both enabled; PA0 wake worked | ~1,100 µA |
+| Normal STOP logger, card removed after initialization (Nov. 27) | Absent during reading | Both enabled | ~125 µA |
+| No-SD diagnostic, normal STOP setting (Nov. 27) | Absent | Both enabled in firmware | ~125 µA |
+| Same no-SD diagnostic | Inserted, but never initialized/used | Both enabled in firmware | ~225 µA |
+| No-SD STOP, low-power internal regulator (Nov. 28) | Absent | PA0 activity observed; controlled A2 clock/RAM check passed | ~73 µA |
+| No-SD STOP, low-power regulator plus low-voltage RAM (Nov. 28) | Absent | A2 clock/RAM check passed; returned to idle | ~72 µA |
+| Full SD logger, low-power regulator and normal RAM voltage (Nov. 28) | Eastbull 4 GB | Both enabled; SD data verified | ~173 µA |
+
+The **32 µA** row is the requested "start up, then immediately enter
+STANDBY" experiment. It performs chip/GPIO setup, gives one 100 ms blue LED
+flash, stops the RTC and low-frequency oscillators, disables sensor wake and
+SysTick, puts GPIOs in analog-input mode, and enters STANDBY without RAM
+retention. The LED remains off. The exact program is
+[`power_floor/power_floor.c`](power_floor/power_floor.c); build/restore
+instructions are in the [README](README.md#standby-power-floor-experiment).
+
+At the measured 5 V input, 32 µA is **160 µW = 0.16 mW**. This is the
+complete powered board's settled standby baseline, not the isolated MCU or
+the PCB support components alone. **Startup charge/energy for this diagnostic
+has not been measured**, so it is not yet a full repeated-boot energy budget.
+
+The 125 µA and 32 µA tests also differ in RTC, RAM retention, pin configuration
+and wake circuitry; their difference is not an RTC-only measurement. Wake
+results for the November 27 no-SD diagnostic have not yet been reported.
+The lower-power STOP configurations now have reproducible diagnostic builds;
+the regulator-only build measured 73 µA before an A2-triggered RTC fault.
+A controlled retest after ten seconds of untouched idle passed the coarse
+RTC-progress and RAM-pattern checks; the original fault's cause is unconfirmed.
+The low-voltage RAM variant measured 72 µA, passed its A2 check and returned
+to idle. The 1 µA difference between the two low-power settings has not been
+established as a repeatable RAM-voltage saving.
+
+For other card models, see the November 13 comparison table in the
+[devlog](../devlog.md). For event/write charge rather than idle current, see
+the [batch-charge table and model](#measured-batch-charges-and-runtime-model--2026-11-26).
 
 ## Board power and SD
 
@@ -112,6 +168,240 @@ controlled rapid-event loss test. A roughly 28 mA peak was also observed
 during the diagnostic, but its duration and relationship to an SD write were
 not independently verified.
 
+### Normal application without SD — November 27, 2026
+
+The user reported **125 µA idle** after starting the normal logger, letting
+it sleep, then removing the SD card. The supply voltage and card were not
+restated with this observation. This differs from the earlier 32 µA standby
+test: the normal application keeps RTC, RAM and input wake active, and its
+SPI pins/peripheral have already been configured.
+
+For a controlled follow-up, `SD_ENABLED=0 DEBUG_USB=0 STOP_POWER=normal` builds
+`rainus_no_sd.bin` from the same application. It skips SD initialization,
+mount/open and all writes, and excludes the SD/FatFs/CSV sources. RTC setup,
+both input interrupts, debounce, real RAM timestamp buffering and the normal
+STOP sequence remain. In particular, this test does **not** also change the
+MCU's internal regulator to its lower-power STOP setting.
+
+Each full batch or A2 press discards the buffered timestamps; A2 still gives
+two acknowledgment flashes. These are diagnostic acknowledgments, not proof
+of saved data. With no driver initialization, SPI pins stay at their reset
+configuration. The socket power rail remains on, so remove the card with
+power off before measuring. After flashing, the user reported:
+
+| Same no-SD diagnostic firmware | Settled idle current |
+| --- | ---: |
+| Empty socket | ~125 µA |
+| Card inserted, never initialized or used by the application | ~225 µA |
+| Card-dependent difference | ~100 µA |
+
+These reports follow the requested 5 V PPK2 setup; voltage and card model
+were not restated in the results. At this measurement precision, the
+no-card diagnostic matches the earlier initialized-then-removed-card
+observation. Skipping initialization does not remove the card's powered idle
+load. With this tested card/configuration, the remaining board baseline is
+about 56% of the 225 µA total, and the additional card-dependent draw is about
+44%. This is a whole-board comparison, not a separately measured card-only
+current. The earlier 32 µA standby test disabled RTC, RAM retention and input
+wake, so its difference from 125 µA cannot be assigned to any one component.
+
+Switch-wake behavior has not yet been reported for the new diagnostic. A
+possible next comparison is the MCU's lower-power STOP regulator setting;
+that setting was not changed for these measurements. See the README's no-SD
+comparison instructions for reproduction and restore.
+
+### Lower-power STOP comparisons — November 27, 2026
+
+Prepared two additional settings in the same no-SD application. `STOP_POWER=low`
+sets `LPDS=1`, selecting the MCU's low-power internal regulator during STOP,
+with normal RAM retention voltage. `STOP_POWER=low_ram` also sets `RAMLV=1`
+to lower that retention voltage. These settings affect the MCU, not the board's
+external 3.3 V regulator. Both require `DEBUG_USB=0`; the original no-SD
+comparisons also use `SD_ENABLED=0`. The regulator-only option now supports
+the full SD logger as a separate experiment below. Low-voltage RAM is still
+restricted to the no-SD build. Following the November 28 results, the field
+default was promoted to `low`; choose `normal` explicitly to repeat the baseline.
+
+The regulator-only build, `rainus_no_sd_low.bin`, was successfully written
+through USB1 and rebooted. The low-voltage RAM build was also successfully
+flashed on November 28; measurements for both settings are below.
+Compare against the
+**125 µA** empty-slot normal-STOP baseline, using the same 5 V PPK2 setup. RTC setup,
+GPIO configuration, PA0/PA2 wake, RAM batching and the tested WFE sequence stay
+in place. Each experimental build also checks a 64-byte known RAM pattern
+after sleep (six repeating error flashes on a mismatch). A2 checks coarse RTC
+progress, then acknowledges/discards the batch with two flashes. Leave at least
+three seconds before the first A2 request and between requests; an early press
+also produces the repeating two-flash RTC error. These checks are not a full
+SRAM test or a clock-drift measurement, and add some work while awake.
+
+PA0's separate `WKUP` function is not enabled here. The existing falling-edge
+external interrupt/event wakes STOP with the current pull-up/switch-to-GND
+wiring. Enabling dedicated STANDBY WKUP instead forces a pull-down and uses
+a rising edge, requiring a suitable wiring/wake-path design. The
+[WCH reference manual](https://atta.szlcsc.com/upload/public/pdf/source/20250114/3020F1FD898AACEC1298F6176560F8E0.pdf)
+describes STOP options in section 2.3.3 and dedicated WKUP in section 2.4.2.
+Build, measurement and restore commands are in the
+[README](README.md#low-power-stop-comparisons).
+
+### Low-power regulator results — November 28, 2026
+
+The user measured the current `STOP_POWER=low SD_ENABLED=0 DEBUG_USB=0`
+diagnostic with no SD card inserted:
+
+| Measurement window | Reported current | Duration | Charge |
+| --- | --- | ---: | ---: |
+| Settled idle, before A2 fault | 73 µA | — | — |
+| A0-to-GND activity | 165.15 µA average; 492 µA peak | 49 ms | 8.09 µC total |
+| A2 LED-on/error activity | 1.04 mA average/max | About 160 ms | Not separately measured |
+
+Idle fell by **52 µA (41.6%)** relative to the previous 125 µA empty-slot
+normal-regulator STOP test. The A0 window includes baseline consumption:
+subtracting `73 µA × 0.049 s = 3.58 µC` leaves about **4.51 µC extra charge**
+for that activity. This diagnostic has no SD writes, so these are not complete
+logger event/write costs or a validated deployment power budget.
+
+After A2, the user confirmed that pairs of flashes **keep repeating without
+further presses**. That is the terminal RTC error, not the one-time successful
+A2 acknowledgment. Code 2 currently combines RTC synchronization/backwards-time
+faults with the diagnostic's minimum-elapsed-time check, so the exact cause
+is not yet isolated. In a controlled retest, the user reset/power-cycled,
+left both inputs untouched for ten seconds, then pressed A2 once. It flashed
+twice and stayed off: the coarse clock-progress check and checked RAM pattern
+passed after idle. This is consistent with closely spaced earlier A2 inputs
+tripping the diagnostic's minimum-spacing rule, but does not prove the original
+cause or rule out an intermittent fault. RTC accuracy and long-term stability
+have not been measured, and the normal logger's STOP setting is unchanged.
+
+The user also reported `0.980 µA` between error flashes. The unit/selection
+has not been confirmed; it is not used as a settled sleep measurement. The
+terminal error path uses blocking delays and does not call STOP between flashes.
+
+After the controlled retest passed, the user entered USB1 bootloader mode and
+`rainus_no_sd_low_ram.bin` was successfully written; the programmer reported
+"Image written" and rebooted the board. Requested the same empty-slot 5 V
+PPK2 idle measurement, then PA0 activity and a well-spaced A2 acknowledgment
+check. The resulting measurements and successful A2 check are recorded below.
+
+### Low-voltage RAM results — November 28, 2026
+
+The user measured `STOP_POWER=low_ram SD_ENABLED=0 DEBUG_USB=0` with no SD
+card inserted, following the same requested 5 V PPK2 procedure:
+
+| Measurement window | Average current | Peak current | Total charge |
+| --- | ---: | ---: | ---: |
+| Settled idle | 72 µA | — | — |
+| A0-to-GND activity | 163 µA | 481 µA | 8.5 µC |
+| A2-to-GND acknowledgment | 950 µA | 1.12 mA | 231 µC |
+
+The user confirmed **two A2 flashes, then off, with current returning to idle**.
+The diagnostic's coarse RTC-progress check and checked 64-byte RAM pattern
+therefore passed in this trial. These are short bench checks, not complete
+SRAM coverage or long-term timekeeping/retention tests.
+
+Compared with normal-regulator STOP at 125 µA, the 72 µA result is **53 µA
+(42.4%) lower**. Compared with low-power regulator / normal RAM voltage at
+73 µA, the additional reduction is just **1 µA (1.4%)**. These single reports
+do not establish that the small difference is repeatable rather than run-to-run
+or measurement variation. The clear observed improvement is enabling the
+low-power STOP regulator. A full SD logger with the regulator-only setting
+was subsequently flashed for the next comparison below.
+
+Durations were not reported for these new event windows. If average current
+and charge cover the same selections, `duration = charge / average current`
+implies about **52 ms for A0** and **243 ms for A2**. Subtracting the 72 µA
+baseline over those inferred windows gives about **4.75 µC extra for A0** and
+**213 µC extra for A2**. These are estimates, not separately measured charge
+selections. A2 includes its two LED acknowledgment flashes and no SD write;
+do not assign that charge to every rain tip or use it as an SD flush budget.
+The diagnostic still discards all buffered timestamps.
+
+### Full SD logger with low-power regulator — November 28, 2026
+
+Added `SD_ENABLED=1 DEBUG_USB=0 STOP_POWER=low` support, producing a separate
+`rainus_low.bin`. It keeps normal RAM retention voltage and the existing
+RTC/WFE/input/SD logic, selecting the low-power MCU regulator only for STOP.
+The explicit normal RAM-voltage setting also clears a retained `RAMLV` bit
+left by the preceding low-RAM experiment. The temporary no-SD RAM-pattern and
+A2 clock-spacing checks are excluded; A2 resumes normal manual-save behavior.
+No SD power switching is involved.
+
+Built and flashed this full logger at **32 events per automatic save**. The
+programmer reported the image written and rebooted the CH32V203 after the user
+re-entered bootloader mode. The first attempt could not find the programmer
+and did not start a flash. Existing normal-regulator builds and both no-SD
+low-power diagnostics remain available.
+
+Requested the same low-idle SD card and 5 V PPK2-only supply, measuring idle,
+32-event automatic-write charge/duration and return to sleep, followed by a
+three-event partial batch saved via A2. Asked for SD row/collection-marker
+verification and a known pause between tips to check recorded time spacing.
+The user subsequently reported **Eastbull 4 GB, 173 µA idle**, about **10 µC
+per A0 activity**, and two manual A2 writes with SD data verified:
+
+| A2 operation | Average current | Peak current | Duration | Total charge |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh card | 10.3 mA | Not reported | 570 ms | 5.9 mC |
+| Later write after a couple of logs | 10.13 mA | 26 mA | 414 ms | 4.19 mC |
+
+The current × duration products (5.871 and 4.194 mC) agree with the reported
+charges. These are whole-board manual-save windows; the buffered event counts
+and whether the windows include A2 acknowledgment flashes were not specified.
+A2 also writes a collection marker. Neither window is a confirmed full
+32-event automatic batch, so neither replaces the earlier batch-charge fit.
+The A0 selection duration was not reported, preventing an idle-overlap
+correction to its ~10 µC charge.
+
+The earlier Eastbull row in the devlog records 232 µA idle; comparing those
+reports gives **59 µA (25.4%) lower** idle current. The earlier row's complete
+firmware/supply settings were not restated, so this is not a controlled
+regulator-only A/B measurement. Relative to the separate earlier 225 µA
+good-card reference, the reduction is 52 µA. The difference from the 73 µA
+no-SD low-regulator result is about 100 µA of card-dependent whole-board draw.
+
+The user affirmed the post-write return-to-idle check and normal timestamp
+progression, then supplied the complete CSV. It contains **35 sensor rows and
+one collection marker**, all with three fields. Sensor rows have one chip ID
+(`CDABF97A0FBCD5E239E339E3`) and build time (`1795853647`). Their timestamps
+never decrease, including gaps of **45 and 54 seconds**. The final marker is
+`,1795853847,`. This supports clock progress across idle, not clock accuracy
+or long-term drift performance.
+
+The record count is consistent with a 32-event automatic save followed by
+three events saved through A2. The final three sensor times are 1795853840,
+1795853843 and 1795853843. The CSV itself does not identify which measured
+electrical window corresponds to a full automatic batch; the charge figures
+above remain recorded as the user's A2 measurements.
+
+The functional power change from the earlier full logger is the MCU's internal
+regulator selection **during STOP**, normal (`LPDS=0`) to low-power (`LPDS=1`).
+STOP/WFE sleeping, RTC, normal-voltage retained RAM, 8 MHz awake clock, SD power,
+append logic and A2 behavior continue as before. The board's external 5 V-to-3.3 V
+regulator is unaffected. The current flash explicitly uses 32-event batches;
+Makefile/deploy now default to ten events and `STOP_POWER=low` for field builds.
+Use `LOG_BUFFER_LENGTH=32` to reproduce the current board's batch setting.
+
+Debounce remains 100 ms since the previous accepted closure. Multiple accepted
+closures can share a one-second CSV timestamp, so the repeated seconds alone
+do not establish contact bounce. The user deferred rain-gauge validation.
+Reproduction and restore commands are in the
+[README](README.md#full-sd-logger-with-low-power-stop-regulator).
+
+### Low-power regulator adopted as default — November 28, 2026
+
+After the successful Eastbull SD/idle tests and timestamp/collection-marker
+verification, the user requested the regulator-only option as the firmware
+default. Plain field builds and `./deploy.sh` now select `STOP_POWER=low`
+(`LPDS=1`, normal RAM voltage) and produce `rainus_low.bin`. The current board
+already runs this setting with 32-event batches; no additional flash is needed
+to change the defaults for future builds.
+
+`DEBUG_USB=1` automatically defaults to `normal` and remains awake for serial
+access. Explicit `STOP_POWER=normal` still reproduces the original STOP
+regulator baseline. Low-voltage RAM remains an explicit no-SD diagnostic;
+its extra checks do not run in the field logger. Automatic batches still
+default to ten; `LOG_BUFFER_LENGTH=32 ./deploy.sh` reproduces the latest test.
+
 Use the [PPK2 source-meter instructions](https://docs.nordicsemi.com/r/bundle/ug_ppk2/page/ug/ppk/measure_current_source_meter.html)
 and its current and accuracy ranges. The simple average-current approximation
 is `I_average = I_idle + events_per_day * Q_event / 86400`, where `Q_event` is
@@ -155,6 +445,136 @@ events alone would average 200 microamps at 5 V at one event per five seconds;
 this is an example, not a measured value. Compare actual battery-side energy,
 not currents on opposite sides of a voltage converter.
 
+## Measured batch charges and runtime model — 2026-11-26
+
+User-reported whole-board bench measurements, using a breadboard button:
+
+| Events per batch N | SD-write duration | Total write-window charge | Window charge / N |
+| ---: | ---: | ---: | ---: |
+| 2 | 431 ms | 2.81 mC | 1,405 µC |
+| 10 | 433 ms | 3.01 mC | 301 µC |
+| 20 | 474 ms | 3.23 mC | 161.5 µC |
+| 32 | 503 ms | 3.44 mC | 107.5 µC |
+| 64 | 666 ms | 4.80 mC | 75 µC |
+| 128 | 850 ms | 6.64 mC | 51.875 µC |
+| 256 | 1,288 ms | 9.95 mC | 38.867 µC |
+
+Idle is **225 µA = 225 µC/s**. A non-write event takes **70–80 ms and 24 µC**
+total charge. The model assumes the prior 5 V PPK2 setup, uses 75 ms for that
+capture duration, and treats the supplied charges as totals including idle.
+The latest report did not supply repeated-run variability or restate all
+card/measurement-window details. A real gauge may have a different contact
+duration/bounce profile. Automatic captures and writes have no LED indication;
+manual acknowledgments and faults must be excluded from these comparisons.
+
+Least-squares fits of total batch charge and duration:
+
+```text
+Q_write(N) = 2.7423804 + 0.028678393*N mC       R² = 0.99577
+t_write(N) = 0.41218614 + 0.0034369083*N s     R² = 0.99679
+```
+
+Avoid double-counting idle: for each window, subtract `225 µA * duration`
+before adding its excess charge to a continuously running 225 µA baseline.
+The capture's excess at 75 ms is `24 - 225*0.075 = 7.125` µC. With T seconds
+per event, assuming separate capture/write windows, this gives:
+
+```text
+I_average(N,T) = 225 + (35.030089 + 2649.6385/N)/T µA
+I_average(N,5) = 232.00602 + 529.92770/N µA
+```
+
+If a write window includes the triggering capture, this model slightly
+overcounts capture energy (about 0.006 µA at N=256, T=5). N=256 projects
+234.08 µA / 1.1704 mW at 5 V. Its measured window directly gives 233.97 µA.
+The fit predicts less than 0.9% further runtime gain from increasing N beyond
+256 alone. Fit range: 2–256; larger values are extrapolations. The recommended
+bench setting is now 256; the build/deploy defaults remain ten.
+
+For an energy estimate, let E be pack energy in Wh, eta conversion efficiency,
+and u the usable fraction of energy. At a regulated 5 V input:
+
+```text
+deployment_days = E * eta * u / (5 * I_average_in_amps) / 24
+```
+
+With eta=0.90, u=0.80 and T=5, this simplifies to
+`6000*E/(232.00602 + 529.92770/N)` days. At N=256:
+
+| Battery scenario | E | Deployment energy budget |
+| --- | ---: | ---: |
+| 2,500 mAh 18650 at nominal 3.7 V | 9.25 Wh | 237 days |
+| 3,500 mAh 18650 at nominal 3.7 V | 12.95 Wh | 332 days |
+| 3 D cells, assumed 15 Ah each at average discharge voltage 1.2 V/cell | 54 Wh | 1,384 days / 3.79 years |
+| 3 D cells, assumed 12–18 Ah each at the same average voltage | 43.2–64.8 Wh | 3.03–4.55 years |
+
+The 80% usable fraction is a planning reserve, not a measured derating. The
+D-cell numbers are explicit scenarios, not guaranteed capacities. Actual
+capacity depends on load, temperature and cutoff; see the manufacturer-authored
+[Duracell D-cell datasheet](https://www.mouser.com/catalog/specsheets/Duracell_7-4-2023_MN1300_US_CT1_D.pdf).
+No actual battery rundown, converter efficiency/idle test, or long-term
+self-discharge/environmental model underlies these projections.
+
+## Power-source shortlist — 2026-11-26
+
+There is no demonstrated universal replacement that wins simultaneously on
+price, availability, size and unattended service life. Three/four alkaline D
+cells and protected 18650 packs remain reasonable baseline choices. Two
+alternatives are worth comparing:
+
+| Alternative | Reason to consider it | Route to the board / tradeoff |
+| --- | --- | --- |
+| Protected 21700 Li-ion pack, e.g. 5,000 mAh cells | Fewer cells/holders for a given pack energy; an incremental change from 18650s | A single cell or parallel pack needs a low-idle 5 V boost supply. A 5 Ah cell at 3.6–3.7 V stores about 18–18.5 Wh; two give 36–37 Wh. It is not automatically a better price or weight per Wh. |
+| Industrial primary lithium-thionyl chloride D cell, e.g. ER34615H | Much more energy per cell/gram than alkaline D; one cell can approach the energy of our modeled three-alkaline-D pack | Non-rechargeable; needs a 5 V boost supply and verification of startup/SD pulse delivery after storage. More expensive than commodity cells. |
+
+Availability/price examples checked November 26 (listings are not our capacity
+tests or guarantees of stock/shipping):
+
+- 21700: [Taiwan momo Samsung 50E listing](https://www.momoshop.com.tw/TP/TP0000178/goodsDetail/TP00001780000437)
+  advertises 5,000 mAh at NT$198. [Thai GLINK 21700-5000](https://www.glink.in.th/แบตลิเธียม-รุ่น-21700-5000/)
+  advertises 5,000 mAh / 18.5 Wh, a protection board and ฿120 including VAT.
+  These illustrate local sourcing and quoted prices, not verified supplier
+  quality. For a manufacturer reference, [Molicel P50B](https://www.molicel.com/inr-21700-p50b/)
+  is a 5 Ah 21700 cell; choose the actual cell by its own specifications.
+- ER34615H: [RS Thailand's Ansmann listing](https://th.rs-online.com/web/p/speciality-size-batteries/0152272)
+  quotes ฿972.71 excluding VAT / ฿1,040.80 including VAT, with overseas-warehouse
+  stock. [Taiwan 100Y also lists an ER34615](https://www.100y.com.tw/product/51868);
+  its live price/stock were not confirmed. The [Ansmann manufacturer's datasheet](https://docs.rs-online.com/5372/A700000011972529.pdf)
+  specifies 3.6 V, 19 Ah at 1 mA to a 2 V endpoint, and 103 ± 4 g. Nominal
+  energy is approximately 68.4 Wh. That is a different test condition from
+  Rainus's pulsed load; verify usable energy and voltage through discharge.
+- Lithium-thionyl chloride cells can develop passivation during storage;
+  pulse response needs testing rather than assuming the Ah rating alone
+  guarantees an SD write. [Saft's LS33600 specification](https://saft4u.saft.com/en/download_file/14c240ea-9799-4cf6-ba96-f7ec4b99c0ad/English)
+  discusses optional pulse-support capacitors. Add a reservoir only if the
+  selected cell/converter waveform requires it.
+
+Two 5 Ah 21700 cells give a modeled 923–948 days (about 2.5–2.6 years) at
+N=256 using the same 90% efficiency / 80% usable-energy assumptions. This is
+an energy-budget comparison, not a measured pack rundown. Rechargeable
+LiFePO4 is another locally sold option, but a 3.2 V / 6 Ah cell stores only
+19.2 Wh, similar to one 5 Ah 21700: the larger Ah number alone is not a major
+capacity upgrade. [Thai RKB example](https://www.rkbbattery.com/product/32700-6000mah-lifepo4-rechargeable-lithium-iron-phosphate-battery/).
+
+All these raw cells require an external power path to provide the requested
+**regulated 5 V** at `5V_USB` and GND. A single lithium cell/parallel pack uses
+a boost converter. A buck-boost converter is appropriate for a common
+three/four-D-cell design that spans both sides of 5 V; four fresh alkaline D
+cells must not be assumed safe to feed directly into a pin labeled 5 V.
+Use a protected pack for rechargeable cells; no dev-board modification is
+required for an external regulator connected to the header.
+
+Select and measure the converter at the actual **approximately 1.17 mW load**,
+including idle draw and the SD bursts. A high-current efficiency headline is
+not a measurement at this operating point. A 1 mA draw at a 3.7 V battery
+would consume 3.7 mW before powering Rainus, dominating the logger's budget.
+Ordinary phone power banks are not a reliable default for this load: minimum
+load shutoff and timed low-current modes can stop the logger. [Anker's own
+documentation](https://service.anker.com/uk/article-description/How-to-activate-trickle-charging-mode-for-Anker-PowerCore-Essential-20000)
+states that this model's trickle mode ends after two hours. A prebuilt 5 V
+pack qualifies only if continuous low-load operation and its own power draw
+are verified.
+
 ## Storage versus buffering
 
 The firmware batches LOG_BUFFER_LENGTH event timestamps in RAM (default 10),
@@ -178,8 +598,9 @@ directory lookup and traversal of the cluster chain to the end. The initial
 open or creation can still be slow, and other card/allocation delays remain.
 Compare startup and data batches on large files and crowded directories using
 the PPK2; host sector-read tests do not measure card energy. Measure automatic
-batches of 10, 32, 64 and 128, then compare incremental charge per record rather
-than assuming that every batch uses the ten-record measurement's charge.
+batches at the chosen setting on the intended card/power path. The November 26
+results above now compare 2–256; repeat steady-state runs to characterize the
+variation instead of treating a single result as a guaranteed charge cost.
 See the README for the experiment procedure. FRAM or another nonvolatile store
 remains an option if a smaller loss window becomes important.
 

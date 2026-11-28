@@ -10,15 +10,55 @@ BUILD_UNIX_TIME ?= $(shell date -u +%s)
 DEBUG_USB ?= 0
 # Number of sensor timestamps per automatic SD save.
 LOG_BUFFER_LENGTH ?= 10
+# 0 builds a separate power diagnostic: no SD initialization or saved records.
+SD_ENABLED ?= 1
+# STOP settings: normal, low (regulator), low_ram (no-SD RAM-voltage test).
+# Field builds default to the tested low-power regulator. USB debugging stays
+# awake and uses normal here so DEBUG_USB=1 works without a STOP override.
+ifeq ($(DEBUG_USB),1)
+STOP_POWER ?= normal
+else
+STOP_POWER ?= low
+endif
 ADDITIONAL_C_FILES := sd_spi.c rtc.c event.c chip_id.c log.c fatfs/ff.c
+ifeq ($(SD_ENABLED),0)
+TARGET := rainus_no_sd
+ADDITIONAL_C_FILES := rtc.c event.c chip_id.c
+else ifneq ($(SD_ENABLED),1)
+$(error SD_ENABLED must be 0 or 1)
+endif
+ifeq ($(STOP_POWER),normal)
+STOP_POWER_VALUE := 0
+else ifeq ($(STOP_POWER),low)
+STOP_POWER_VALUE := 1
+else ifeq ($(STOP_POWER),low_ram)
+STOP_POWER_VALUE := 2
+else
+$(error STOP_POWER must be normal, low or low_ram)
+endif
+ifneq ($(STOP_POWER),normal)
+ifeq ($(STOP_POWER),low_ram)
+ifneq ($(SD_ENABLED),0)
+$(error The low-voltage RAM experiment requires SD_ENABLED=0)
+endif
+endif
+ifneq ($(DEBUG_USB),0)
+$(error STOP power options require DEBUG_USB=0)
+endif
+TARGET := $(TARGET)_$(STOP_POWER)
+endif
+# ch32fun normally expects TARGET.c. Every firmware variant uses rainus.c.
+override FILES_TO_COMPILE = $(SYSTEM_C) rainus.c $(ADDITIONAL_C_FILES)
 ifeq ($(DEBUG_USB),1)
 ADDITIONAL_C_FILES += $(CH32FUN_ROOT)/extralibs/usbd.c
 endif
 EXTRA_CFLAGS += -Ifatfs -DRAINUS_BUILD_UNIX_TIME=$(BUILD_UNIX_TIME) -DRAINUS_DEBUG_USB=$(DEBUG_USB)
 EXTRA_CFLAGS += -DLOG_BUFFER_LENGTH=$(LOG_BUFFER_LENGTH)
+EXTRA_CFLAGS += -DRAINUS_SD_ENABLED=$(SD_ENABLED)
+EXTRA_CFLAGS += -DRAINUS_STOP_POWER=$(STOP_POWER_VALUE)
 
 # Keep linker-script generation and all build products in this directory.
-override GENERATED_LD_FILE := $(CURDIR)/rainus.generated.ld
+override GENERATED_LD_FILE := $(CURDIR)/$(TARGET).generated.ld
 
 .DEFAULT_GOAL := build
 include $(CH32FUN_ROOT)/ch32fun/ch32fun.mk
@@ -35,4 +75,8 @@ test:
 # cv_clean comes from ch32fun and removes the firmware build products.
 clean: cv_clean
 	$(RM) $(call fixpath,ch32fun.o) $(call fixpath,tests/event_test) $(call fixpath,tests/chip_id_test) $(call fixpath,tests/fatfs_test) $(call fixpath,tests/time_policy_test)
+	$(RM) rainus.elf rainus.bin rainus_ext.bin rainus.hex rainus.lst rainus.map rainus.generated.ld
+	$(RM) rainus_low.elf rainus_low.bin rainus_low_ext.bin rainus_low.hex rainus_low.lst rainus_low.map rainus_low.generated.ld
+	$(RM) rainus_no_sd.elf rainus_no_sd.bin rainus_no_sd_ext.bin rainus_no_sd.hex rainus_no_sd.lst rainus_no_sd.map rainus_no_sd.generated.ld
+	$(RM) rainus_no_sd_low*.elf rainus_no_sd_low*.bin rainus_no_sd_low*.hex rainus_no_sd_low*.lst rainus_no_sd_low*.map rainus_no_sd_low*.generated.ld
 	$(MAKE) -C power_floor clean CH32FUN_ROOT="$(abspath $(CH32FUN_ROOT))"

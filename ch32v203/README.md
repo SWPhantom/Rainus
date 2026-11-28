@@ -2,7 +2,8 @@
 
 This firmware is for the MuseLab nanoCH32V203 v1.1. It is an experimental
 logger: test the switch, timestamps, SD writes, sleep current and reliability
-before deployment. The default build uses a GPIO interrupt and STOP mode;
+before deployment. The default build uses a GPIO interrupt and STOP mode
+with the MCU's low-power regulator and normal RAM retention voltage;
 the optional USB debug build stays awake. STOP mode and long-term reliability
 still need verification on the actual board and card.
 
@@ -94,11 +95,17 @@ make test
 make -C ../../ch32fun/minichlink minichlink
 ```
 
-`make -B build` creates `rainus.bin` without flashing. The last command builds
+`make -B build` creates `rainus_low.bin` without flashing. The last command builds
 the host-native USB programmer on the computer you're using; don't copy a macOS
 `minichlink` executable onto Linux. If ch32fun is elsewhere, pass its path to
 make, for example `make build CH32FUN_ROOT=/path/to/ch32fun`, and use that
 checkout's `minichlink` path in the commands below.
+
+Field builds and plain `./deploy.sh` default to `STOP_POWER=low`: the tested
+low-power MCU regulator during STOP, with normal RAM retention voltage.
+Use `STOP_POWER=normal` for the earlier regulator setting when comparing
+measurements. `DEBUG_USB=1` automatically selects compatible normal settings
+and stays awake; its existing command needs no STOP override.
 
 Automatic batches default to ten events. Override the length for a build or
 host test with `make -B build LOG_BUFFER_LENGTH=64` or
@@ -109,11 +116,161 @@ LOG_BUFFER_LENGTH=64 ./deploy.sh
 ```
 
 The value must be a positive integer and the arrays must fit available RAM.
-Ten remains the default pending the measurements below.
+Ten remains the build/deploy default. The measurements below now support
+explicitly selecting 256 for the next deployment tests.
 
 Run `make clean` in `Rainus/ch32v203` to remove the generated firmware files,
 linker script and local test executables. It leaves source files and the
 separately built `minichlink` programmer intact.
+
+### No-SD logger power comparison
+
+`SD_ENABLED=0` builds the normal application with SD initialization and file
+writes removed. RTC setup, PA0/PA2 interrupts, debounce, the timestamp queue,
+RAM batching, and the existing STOP sleep setting stay enabled. The SD driver,
+FatFs, and CSV writer are excluded from this firmware. **It saves no data:**
+full batches and A2 requests discard the buffered timestamps. A2 still gives
+two acknowledgment flashes, which mean "discarded" in this diagnostic.
+
+To reproduce the original normal-regulator baseline, choose `STOP_POWER=normal`
+explicitly (the field default is now `low`). Build without flashing, or use
+the existing USB1 deployment sequence:
+
+```sh
+make -B build SD_ENABLED=0 DEBUG_USB=0 STOP_POWER=normal LOG_BUFFER_LENGTH=32
+SD_ENABLED=0 DEBUG_USB=0 STOP_POWER=normal LOG_BUFFER_LENGTH=32 ./deploy.sh
+```
+
+This normal-regulator diagnostic has its own `rainus_no_sd.bin` and build files.
+`SD_ENABLED` defaults to `1`; `SD_ENABLED=1 ./deploy.sh` restores the normal
+logger. Both modes use the same `rainus.c`, so this is not a second fork of
+the application. `make clean` removes the build files for both modes.
+Without the explicit normal setting, `SD_ENABLED=0` now selects
+`rainus_no_sd_low.bin`, including the diagnostic checks described below.
+
+For the comparison, remove the card with board power off. Disconnect Rainus
+USB and power it only from the PPK2 at the same 5 V used in earlier tests.
+Leave PA0/PA2 open, wait about 30 seconds, and record settled idle current and
+any error flashes. Then briefly bridge PA0 to GND several times and check
+that current returns to the baseline. PA2 should give two flashes and return
+to sleep. Keep `DEBUG_USB=0`: the USB debug variant deliberately stays awake.
+
+This flag disables SD *software*, not the socket's 3.3 V power supply. A card
+left in the slot still consumes power. The SPI pins are not configured by the
+SD driver in this mode, so this cold-start test also differs from initializing
+a card and then physically removing it while the normal logger is asleep.
+On November 27, the user reported **125 µA** in that latter experiment, then
+measured **about 125 µA with the slot empty** and **about 225 µA with an unused
+card inserted** using this diagnostic. The same no-SD firmware therefore
+shows about 100 µA of additional card-dependent draw. The exact card model
+was not restated, and switch-wake results have not yet been reported.
+
+### Low-power STOP comparisons
+
+Two additional no-SD diagnostics test the MCU's internal power settings while
+keeping the RTC, input interrupts, RAM buffering and WFE wake sequence:
+
+| Build option | Internal regulator during STOP | RAM retention voltage | Output |
+| --- | --- | --- | --- |
+| `STOP_POWER=normal` | Normal | Normal | `rainus_no_sd.bin` |
+| `STOP_POWER=low` (field default) | Low-power (`LPDS=1`) | Normal | `rainus_no_sd_low.bin` |
+| `STOP_POWER=low_ram` | Low-power (`LPDS=1`) | Low (`RAMLV=1`) | `rainus_no_sd_low_ram.bin` |
+
+For these no-SD diagnostics, use `SD_ENABLED=0 DEBUG_USB=0`. For example:
+
+```sh
+make -B build SD_ENABLED=0 DEBUG_USB=0 STOP_POWER=low LOG_BUFFER_LENGTH=32
+SD_ENABLED=0 DEBUG_USB=0 STOP_POWER=low LOG_BUFFER_LENGTH=32 ./deploy.sh
+```
+
+`STOP_POWER=low` also supports the full SD logger, described below.
+`STOP_POWER=low_ram` remains restricted to the no-SD diagnostic. Both require
+`DEBUG_USB=0`, since the USB debug build stays awake rather than entering STOP.
+
+Use `STOP_POWER=low_ram` for the second test. Build products have separate
+names; `make clean` removes all variants. To restore the normal SD logger:
+
+```sh
+SD_ENABLED=1 DEBUG_USB=0 STOP_POWER=low ./deploy.sh
+```
+
+In both new diagnostics, a 64-byte known RAM pattern is checked after sleep.
+It checks those words, not every byte of SRAM. **Six repeating flashes** mean
+that pattern changed. Existing RTC faults still give **two repeating flashes**.
+
+With an empty slot and only the PPK2 supplying 5 V, wait 30 seconds and
+record idle current before touching either input. Then make several PA0 tips
+and check that current returns to idle. Press A2 once, wait **at least three
+seconds**, and press A2 again. Each successful A2 request gives two short
+acknowledgment flashes and discards the batch. These experimental builds
+require at least two whole RTC seconds of progress since startup/the previous
+A2 check; pressing A2 too soon also reports error 2. This is a coarse clock
+progress check, not a drift measurement. Check multiple wake cycles.
+
+RAM checks add a little active work to both experimental builds. Their idle
+readings can be compared with the earlier 125 µA no-card baseline, while
+active charge should be compared between builds using the same checks.
+Neither build saves records or switches the socket's power off.
+
+November 28 bench results with an empty slot were **73 µA** for `STOP_POWER=low`
+and **72 µA** for `STOP_POWER=low_ram`, versus the earlier **125 µA** normal
+STOP baseline. Both lower-power settings passed controlled A2 clock/RAM
+checks. The 1 µA RAM-voltage difference has not been established as repeatable.
+See the [power notes](POWER_AND_ENCLOSURE.md#low-voltage-ram-results--november-28-2026)
+for current/charge measurements and the earlier A2 error/retest details.
+
+PA0 also has a dedicated `WKUP` function, but these STOP tests use its ordinary
+falling-edge interrupt/event, with a pull-up and a switch to GND. The dedicated
+STANDBY wake input uses a rising edge; enabling it forces an internal
+pull-down. That needs a separate wiring/wake-path design, not just reusing
+our switch-to-GND assumption. See the WCH reference manual sections 2.3 and
+2.4.2. No dedicated WKUP input is enabled by these STOP tests.
+
+### Full SD logger with low-power STOP regulator
+
+The tested regulator-only setting is now the default field firmware. To
+build/flash it with the 32-event batch size used in the latest bench test:
+
+```sh
+make -B build SD_ENABLED=1 DEBUG_USB=0 STOP_POWER=low LOG_BUFFER_LENGTH=32
+SD_ENABLED=1 DEBUG_USB=0 STOP_POWER=low LOG_BUFFER_LENGTH=32 ./deploy.sh
+```
+
+With no other build options exported, `LOG_BUFFER_LENGTH=32 ./deploy.sh` is
+equivalent. Plain `./deploy.sh` also uses low-power STOP, with ten-event batches.
+
+This produces `rainus_low.bin`. It selects the MCU's low-power regulator
+during STOP (`LPDS=1`) and normal RAM voltage (`RAMLV=0`). The RTC, existing
+WFE wake sequence, input queue and SD append implementation stay in use.
+The full logger excludes the temporary RAM-pattern and minimum-clock-spacing
+checks from the no-SD diagnostics. A2 uses its normal debounce/flush behavior.
+
+With the command above, each 32 accepted A0 closures triggers an automatic SD
+save. A2 saves any partial batch plus a collection marker and acknowledges
+success with two flashes. Normal tips/automatic writes leave the LED off;
+existing error groups remain enabled by `RAINUS_LED_ENABLED`. A missing card
+causes the repeating three-flash mount error; insert the card with power off
+and restart. This build was successfully flashed on November 28. An Eastbull
+4 GB card measured **173 µA idle**, **~10 µC per A0 activity**, and manual A2
+writes of **5.9 mC / 570 ms** on a fresh card and **4.19 mC / 414 ms** later.
+The user verified SD data and affirmed return to idle. The supplied CSV has
+35 sensor rows plus one collection marker, consistent with a 32-event batch
+and three-event manual flush. Timestamps advance across 45/54-second pauses
+without decreasing. The reported manual-save charge windows have not been
+identified as full-batch measurements.
+Details are in the
+[power notes](POWER_AND_ENCLOSURE.md#full-sd-logger-with-low-power-regulator--november-28-2026).
+
+For a comparison, use the same low-idle card, no Rainus USB connection, and
+PPK2 alone at 5 V. Record card model and idle current after startup settles.
+Make 32 deliberate A0 closures and record automatic write charge/duration
+and return to idle. Then make three more closures and press A2; after power-off,
+check for the three partial-batch rows and `,timestamp,` collection marker.
+Include a known pause between some tips and check their timestamp spacing.
+
+The earlier regulator setting remains available for comparison with
+`SD_ENABLED=1 DEBUG_USB=0 STOP_POWER=normal LOG_BUFFER_LENGTH=32 ./deploy.sh`.
+`make clean` removes this variant's generated files along with the others.
 
 ### Standby power-floor experiment
 
@@ -125,6 +282,12 @@ LED and enters standby. RST restarts the test; BOOT/RST still enters the USB
 bootloader. Time stops advancing while this test runs. Restore the normal
 firmware with `./deploy.sh` from `Rainus/ch32v203` and verify the RTC time
 before using the board as a logger.
+
+This is the archived "startup, then STANDBY" test: **32 µA settled current
+at the 5 V input with no SD card**, after the startup flash. That is
+**0.16 mW for the whole board**; startup energy was not measured. See the
+[consolidated idle-current table](POWER_AND_ENCLOSURE.md#idle-current-results-at-a-glance)
+for the other diagnostics and the newer 125/225 µA no-SD results.
 
 To build and flash the experiment from `Rainus/ch32v203`:
 
@@ -172,13 +335,15 @@ so subtracting the two readings does not isolate the logger's SD-idle current.
 
    ```sh
    ../../ch32fun/minichlink/minichlink -C isp -i
-   ../../ch32fun/minichlink/minichlink -C isp -w rainus.bin flash -b
+   ../../ch32fun/minichlink/minichlink -C isp -w rainus_low.bin flash -b
    ```
 
    The first command should report a CH32V203. The second writes the firmware
    and requests a reboot. **A previously built binary retains its old build
    time**; use `./deploy.sh` for a fresh clock floor. Allow a few seconds for
    the application to start; the field build does not provide a serial port.
+   Use the binary matching your build: `rainus_low.bin` is the field default;
+   the awake USB debug build produces `rainus.bin`.
 
 On Linux, `lsusb` can help identify the device in bootloader mode. The local
 `minichlink` source recognizes bootloader IDs `1a86:55e0` and `4348:55e0`.
@@ -336,7 +501,9 @@ batches. These counts are not hardware timings.
 
 ### Choosing a batch length
 
-Compare these sizes with the same card, supply, SPI speed and file layout:
+The latest bench comparison covered 2, 10, 20, 32, 64, 128 and 256 events.
+See the [measured charge table and runtime model](POWER_AND_ENCLOSURE.md#measured-batch-charges-and-runtime-model--2026-11-26).
+These example sizes use:
 
 | LOG_BUFFER_LENGTH | Timestamp RAM | CSV bytes per full batch* | Fill time at one tip / 5 s |
 | --- | ---: | ---: | ---: |
@@ -344,6 +511,7 @@ Compare these sizes with the same card, supply, SPI speed and file layout:
 | 32 | 128 bytes | 1,536 | 2 min 40 s |
 | 64 | 256 bytes | 3,072 | 5 min 20 s |
 | 128 | 512 bytes | 6,144 | 10 min 40 s |
+| 256 | 1,024 bytes | 12,288 | 21 min 20 s |
 
 *For the current 24-character ID and ten-digit timestamps, excluding the header.
 The starting file offset is not necessarily aligned to a sector boundary.
@@ -358,9 +526,13 @@ Measure several steady-state batches per size, recording their duration,
 charge, record count and resting idle current. Compare incremental charge per
 record as `(batch charge - idle current * batch duration) / record count`.
 Startup and manual-flush acknowledgment flashes should be outside that
-measurement. Larger batches transfer more bytes, so the measured 3.26 mC for
-ten records must not be treated as a constant cost for every batch size. Keep
-the default at ten until the charge-per-record measurements show a useful gain.
+measurement. Larger batches transfer more bytes; a measured batch charge must
+not be treated as a constant cost across all batch sizes.
+The measured 256-event batch used 9.95 mC over 1.288 s; the ten-event batch
+used 3.01 mC over 433 ms. Based on the 225 µA idle measurement, gains flatten
+substantially by 128–256. **256 is the current recommended test/deployment
+setting**, using `LOG_BUFFER_LENGTH=256 ./deploy.sh`. Build/deploy still default
+to ten when no value is passed; this documentation update changes no firmware.
 
 ## Clock and records
 

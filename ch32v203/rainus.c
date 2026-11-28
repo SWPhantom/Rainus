@@ -8,17 +8,47 @@
 //   No work: enter STOP sleep (RAM retained), except in the USB debug build.
 // The interrupt handlers do not write to SD. They can capture new inputs
 // while the main loop waits for an earlier SD operation to finish.
+// SD_ENABLED=0 builds a power diagnostic: keep RTC, inputs, RAM batching and
+// STOP unchanged, but discard batches instead of initializing/writing SD.
 //
 // Hardware notation used below: a register is a memory address whose reads/
 // writes control the chip. REG |= FLAG sets a bit; REG &= ~FLAG clears it.
 // The names such as EXTI->INTFR come from ch32fun/the chip manual. They are
 // kept to match those sources; comments explain their job at each use.
+#ifndef RAINUS_SD_ENABLED
+#define RAINUS_SD_ENABLED 1
+#endif
+#if RAINUS_SD_ENABLED != 0 && RAINUS_SD_ENABLED != 1
+#error RAINUS_SD_ENABLED must be 0 or 1.
+#endif
+// Makefile STOP_POWER: normal=0, low=1, low_ram=2. Low-power regulator mode
+// is the field default, with or without SD. USB debug stays awake and selects
+// normal. Low-voltage RAM is still a no-SD experiment, never the default.
+#ifndef RAINUS_STOP_POWER
+#if RAINUS_DEBUG_USB
+#define RAINUS_STOP_POWER 0
+#else
+#define RAINUS_STOP_POWER 1
+#endif
+#endif
+#if RAINUS_STOP_POWER < 0 || RAINUS_STOP_POWER > 2
+#error RAINUS_STOP_POWER must be 0, 1 or 2.
+#endif
+#if RAINUS_STOP_POWER && RAINUS_DEBUG_USB
+#error STOP power options require DEBUG_USB=0.
+#endif
+#if RAINUS_STOP_POWER == 2 && RAINUS_SD_ENABLED
+#error The low-voltage RAM experiment requires SD_ENABLED=0.
+#endif
+
 #include "ch32fun.h"
+#if RAINUS_SD_ENABLED
 #include "fatfs/ff.h"
+#include "log.h"
+#endif
 #include "rtc.h"
 #include "event.h"
 #include "chip_id.h"
-#include "log.h"
 #include <stdio.h>
 #if RAINUS_DEBUG_USB
 #include "usbd.h"
@@ -34,7 +64,7 @@
 #error Build time must be a valid Unix timestamp between 2020 and 2106.
 #endif
 #ifndef LOG_BUFFER_LENGTH
-#define LOG_BUFFER_LENGTH 10
+#define LOG_BUFFER_LENGTH 2
 #endif
 #if LOG_BUFFER_LENGTH < 1
 #error LOG_BUFFER_LENGTH must be a positive integer.
@@ -47,16 +77,22 @@
 #define INTERRUPT_CONTROLLER_DEEP_SLEEP (1u << 2)
 #define WAIT_INSTRUCTION_USES_EVENTS    (1u << 3)
 #define SET_SOFTWARE_WAKE_EVENT         (1u << 5)
+// WCH reference manual 2.4.1: PWR_CTLR bit 20 lowers RAM retention voltage
+// when LPDS is enabled. This bit has no name in this ch32fun header version.
+#define RAM_LOW_VOLTAGE_IN_STOP         (1u << 20)
 
 // These numbers are also the repeating LED error codes and USB error values.
 typedef enum {
     ERROR_RTC = 2,
     ERROR_SD_MOUNT = 3,
     ERROR_QUEUE_FULL = 4,
-    ERROR_SD_WRITE = 5
+    ERROR_SD_WRITE = 5,
+    ERROR_RAM_RETENTION = 6
 } logger_error_t;
 
+#if RAINUS_SD_ENABLED
 static FATFS filesystem;
+#endif
 static char chip_id[CHIP_ID_TEXT_LEN + 1];
 // Tips and flush markers share one queue, preserving their processing order.
 // Both input interrupts have the same priority and cannot preempt each other.
@@ -68,8 +104,24 @@ static debounce_t tip_debounce, flush_debounce;
 // one SD operation to save energy. Its contents stay fixed during that write,
 // while the interrupt can still add newly arriving events to event_queue.
 // All this RAM is lost on reset or power loss. Static variables start at zero.
+#if RAINUS_SD_ENABLED
 static uint32_t batch[LOG_BUFFER_LENGTH];
+#else
+// Nothing reads saved timestamps in this diagnostic. volatile keeps the
+// compiler from removing the RAM writes, so we still exercise real batching.
+static volatile uint32_t batch[LOG_BUFFER_LENGTH];
+#endif
 static unsigned batch_count;
+// Extra RAM/clock probes belong only to the no-SD power diagnostics.
+// The SD logger uses normal A2 flush behavior, without a spacing test.
+#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+// A small, explicit retention test, not a check of every byte of SRAM.
+// An arbitrary alternating-bit pattern plus each index gives distinct words.
+enum { SLEEP_PROBE_WORDS = 16, PROBE_CLOCK_ADVANCE_SECONDS = 2 };
+#define SLEEP_PROBE_PATTERN UINT32_C(0x5aa5a55a)
+static volatile uint32_t sleep_probe[SLEEP_PROBE_WORDS];
+static uint32_t last_probe_second;
+#endif
 #if RAINUS_DEBUG_USB
 static volatile int status_requested;
 static unsigned saved_count;
@@ -112,8 +164,9 @@ static void service_debug(void)
 static void led(int on) { funDigitalWrite(PA15, on ? FUN_LOW : FUN_HIGH); }
 #endif
 
-// Only an explicit manual flush gets a success indication. Interrupts stay
-// enabled during these short delays, so new tips continue entering the queue.
+// Only an explicit manual flush gets a success indication. In the no-SD
+// diagnostic it acknowledges discarding the batch, NOT saving it. Interrupts
+// stay enabled during these short delays, so tips continue entering the queue.
 static void acknowledge_flush(void)
 {
 #if RAINUS_LED_ENABLED
@@ -144,6 +197,33 @@ static void stop_with_error(logger_error_t error)
         Delay_Ms(1200);
     }
 }
+
+#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+static void initialize_sleep_probe(void)
+{
+    for (unsigned i = 0; i < SLEEP_PROBE_WORDS; ++i)
+        sleep_probe[i] = SLEEP_PROBE_PATTERN ^ i;
+    last_probe_second = clock_seconds();
+}
+
+static void check_sleep_probe(void)
+{
+    for (unsigned i = 0; i < SLEEP_PROBE_WORDS; ++i)
+        if (sleep_probe[i] != (SLEEP_PROBE_PATTERN ^ i))
+            stop_with_error(ERROR_RAM_RETENTION);
+}
+
+// For these diagnostics only, wait at least three seconds between A2 presses.
+// Requiring two whole RTC seconds of progress checks the clock across idle
+// periods; the brief acknowledgment flashes alone cannot satisfy that check.
+// It is a coarse progress test, not a measurement of RTC accuracy/drift.
+static void check_probe_clock(uint32_t event_second)
+{
+    if (event_second < last_probe_second + PROBE_CLOCK_ADVANCE_SECONDS)
+        stop_with_error(ERROR_RTC);
+    last_probe_second = event_second;
+}
+#endif
 
 // Shared capture path, called only from the two input interrupt handlers.
 // Each pin has its own debounce history, so the service
@@ -236,9 +316,20 @@ static inline void compiler_barrier(void)
 // STOP retains our RAM.
 static void sleep_until_switch_event(void)
 {
+#if RAINUS_STOP_POWER == 0
     // PWR is the Power Control peripheral. Clear PDDS (selects standby) and
     // LPDS (low-power regulator option): use STOP with the normal regulator.
     PWR->CTLR &= ~(PWR_CTLR_PDDS | PWR_CTLR_LPDS);
+#else
+    // Low-power settings keep STOP, the RTC and RAM retention enabled.
+    // Clear the RAM-voltage option first so regulator-only mode is
+    // reproducible after low_ram: this bit survives an ordinary reset.
+    PWR->CTLR &= ~(PWR_CTLR_PDDS | RAM_LOW_VOLTAGE_IN_STOP);
+    PWR->CTLR |= PWR_CTLR_LPDS;
+#if RAINUS_STOP_POWER == 2
+    PWR->CTLR |= RAM_LOW_VOLTAGE_IN_STOP;
+#endif
+#endif
 
     // Set and consume a software event first. An old, uncleared event would
     // otherwise make sleep return immediately and waste power. This sequence
@@ -254,6 +345,9 @@ static void sleep_until_switch_event(void)
     if (!(EXTI->INTFR & INPUT_LINES))
         __asm__ volatile ("wfi" ::: "memory");
     NVIC->SCTLR &= ~(INTERRUPT_CONTROLLER_DEEP_SLEEP | WAIT_INSTRUCTION_USES_EVENTS);
+#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+    check_sleep_probe();
+#endif
 }
 #endif
 
@@ -315,21 +409,30 @@ int main(void)
 #endif
         stop_with_error(ERROR_RTC);
     }
+#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+    initialize_sleep_probe();
+#endif
     // Capture starts after the RTC is ready. Inputs can queue events while SD
     // startup is busy; the main loop processes them after log_open() finishes.
     enable_switch_interrupts();
+#if RAINUS_SD_ENABLED
     if (f_mount(&filesystem, "", 1) != FR_OK) stop_with_error(ERROR_SD_MOUNT);
     // Pay the initial directory lookup / end-of-file traversal here, rather
     // than on the first data batch. Opening an empty file writes no CSV rows.
     if (!log_open()) stop_with_error(ERROR_SD_WRITE);
+#endif
 
     // Initialization above runs once per reset. This loop runs for the whole
     // deployment: wait/asleep -> collect a tip or service a flush request.
     // SD writes block this loop, but both input interrupts stay enabled.
     for (;;) {
         input_event_t event = wait_for_event();
+#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+        if (event.kind == EVENT_FLUSH) check_probe_clock(event.seconds);
+#endif
         if (event.kind == EVENT_TIP) batch[batch_count++] = event.seconds;
         if (batch_count == LOG_BUFFER_LENGTH || event.kind == EVENT_FLUSH) {
+#if RAINUS_SD_ENABLED
             unsigned count = batch_count;
             int saved;
             if (event.kind == EVENT_FLUSH)
@@ -339,12 +442,15 @@ int main(void)
                 saved = log_write_batch(chip_id, batch, count, RAINUS_BUILD_UNIX_TIME);
             if (!saved) stop_with_error(ERROR_SD_WRITE);
             // Clear only after BOTH the rows and any collection marker sync.
-            batch_count = 0;
 #if RAINUS_DEBUG_USB
             saved_count += count; // Sensor tips only; collection markers aren't rain.
 #endif
-            // The marker follows all tips this acknowledgment covers. Tips
-            // queued after it remain in the next batch; this isn't a shutdown.
+#endif
+            // Normal: reuse the buffer after saving. No-SD diagnostic: discard
+            // it, allowing repeated wake/buffer/sleep cycles without an SD card.
+            batch_count = 0;
+            // Tips queued after this request remain in the next batch;
+            // acknowledging the request is not a shutdown.
             if (event.kind == EVENT_FLUSH) acknowledge_flush();
         }
     }
