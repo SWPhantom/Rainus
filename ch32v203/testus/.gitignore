@@ -1,0 +1,7 @@
+*.bin
+*.elf
+*.hex
+*.lst
+*.map
+*.generated.ld
+tests/testus_test
