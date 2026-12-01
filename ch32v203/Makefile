@@ -8,6 +8,8 @@ HOST_CC ?= cc
 BUILD_UNIX_TIME ?= $(shell date -u +%s)
 # 1 keeps the chip awake for USB serial; 0 sleeps between inputs.
 DEBUG_USB ?= 0
+# stop is the working field default; standby reproduces the failed wake test.
+SLEEP_MODE ?= stop
 # Number of sensor timestamps per automatic SD save.
 LOG_BUFFER_LENGTH ?= 10
 # 0 builds a separate power diagnostic: no SD initialization or saved records.
@@ -45,7 +47,23 @@ endif
 ifneq ($(DEBUG_USB),0)
 $(error STOP power options require DEBUG_USB=0)
 endif
+endif
+ifeq ($(SLEEP_MODE),standby)
+ifneq ($(DEBUG_USB),0)
+$(error The STANDBY experiment requires DEBUG_USB=0)
+endif
+ifeq ($(STOP_POWER),low_ram)
+$(error The STANDBY experiment uses normal RAM voltage; low_ram is STOP-only)
+endif
+STANDBY_VALUE := 1
+TARGET := $(TARGET)_standby
+else ifeq ($(SLEEP_MODE),stop)
+STANDBY_VALUE := 0
+ifneq ($(STOP_POWER),normal)
 TARGET := $(TARGET)_$(STOP_POWER)
+endif
+else
+$(error SLEEP_MODE must be stop or standby)
 endif
 # ch32fun normally expects TARGET.c. Every firmware variant uses rainus.c.
 override FILES_TO_COMPILE = $(SYSTEM_C) rainus.c $(ADDITIONAL_C_FILES)
@@ -56,6 +74,7 @@ EXTRA_CFLAGS += -Ifatfs -DRAINUS_BUILD_UNIX_TIME=$(BUILD_UNIX_TIME) -DRAINUS_DEB
 EXTRA_CFLAGS += -DLOG_BUFFER_LENGTH=$(LOG_BUFFER_LENGTH)
 EXTRA_CFLAGS += -DRAINUS_SD_ENABLED=$(SD_ENABLED)
 EXTRA_CFLAGS += -DRAINUS_STOP_POWER=$(STOP_POWER_VALUE)
+EXTRA_CFLAGS += -DRAINUS_STANDBY=$(STANDBY_VALUE)
 
 # Keep linker-script generation and all build products in this directory.
 override GENERATED_LD_FILE := $(CURDIR)/$(TARGET).generated.ld
@@ -79,4 +98,6 @@ clean: cv_clean
 	$(RM) rainus_low.elf rainus_low.bin rainus_low_ext.bin rainus_low.hex rainus_low.lst rainus_low.map rainus_low.generated.ld
 	$(RM) rainus_no_sd.elf rainus_no_sd.bin rainus_no_sd_ext.bin rainus_no_sd.hex rainus_no_sd.lst rainus_no_sd.map rainus_no_sd.generated.ld
 	$(RM) rainus_no_sd_low*.elf rainus_no_sd_low*.bin rainus_no_sd_low*.hex rainus_no_sd_low*.lst rainus_no_sd_low*.map rainus_no_sd_low*.generated.ld
+	$(RM) rainus_standby.elf rainus_standby.bin rainus_standby_ext.bin rainus_standby.hex rainus_standby.lst rainus_standby.map rainus_standby.generated.ld
+	$(RM) rainus_no_sd_standby.elf rainus_no_sd_standby.bin rainus_no_sd_standby_ext.bin rainus_no_sd_standby.hex rainus_no_sd_standby.lst rainus_no_sd_standby.map rainus_no_sd_standby.generated.ld
 	$(MAKE) -C power_floor clean CH32FUN_ROOT="$(abspath $(CH32FUN_ROOT))"

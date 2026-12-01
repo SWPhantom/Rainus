@@ -33,6 +33,7 @@ readings after startup/activity, not startup peaks or charge measurements.
 | No-SD STOP, low-power internal regulator (Nov. 28) | Absent | PA0 activity observed; controlled A2 clock/RAM check passed | ~73 µA |
 | No-SD STOP, low-power regulator plus low-voltage RAM (Nov. 28) | Absent | A2 clock/RAM check passed; returned to idle | ~72 µA |
 | Full SD logger, low-power regulator and normal RAM voltage (Nov. 28) | Eastbull 4 GB | Both enabled; SD data verified | ~173 µA |
+| Experimental retained-RAM STANDBY build (Nov. 30) | Card model not restated | A0 restarts application; batching fails | ~145 µA between restarts |
 
 The **32 µA** row is the requested "start up, then immediately enter
 STANDBY" experiment. It performs chip/GPIO setup, gives one 100 ms blue LED
@@ -401,6 +402,77 @@ access. Explicit `STOP_POWER=normal` still reproduces the original STOP
 regulator baseline. Low-voltage RAM remains an explicit no-SD diagnostic;
 its extra checks do not run in the field logger. Automatic batches still
 default to ten; `LOG_BUFFER_LENGTH=32 ./deploy.sh` reproduces the latest test.
+
+### Retained-RAM STANDBY logger experiment — November 28, 2026
+
+The user reported that Rainus and Testus logged the expected overnight event
+count using USB-C shore power. Exact counts, duration and firmware build ID
+were not supplied; do not substitute Testus's source-default count as a measured
+result. This is useful repeated-event evidence for that powered run, not a
+battery-current measurement or proof of STANDBY operation.
+
+The only previous STANDBY tests were non-logging floors with RTC and input wake
+off. Added a full application variant, `SLEEP_MODE=standby`, producing
+`rainus_standby.bin`. It requests event wake without resetting, using the
+existing PA0/PA2 falling-edge events rather than the dedicated rising-edge
+WKUP input. `PWR_CTLR.R2KSTY` (bit 16) requests all 20 KB RAM retained on the
+CH32V203C8T6 / D6 variant, despite the bit name referring to 2 KB on other chips.
+The RTC remains running; the SD card remains powered and initialized. Normal
+RAM voltage is used for this first comparison.
+
+The basis is the [WCH reference manual](https://atta.szlcsc.com/upload/public/pdf/source/20250114/3020F1FD898AACEC1298F6176560F8E0.pdf),
+sections 2.3.4 and 2.4.1. Wake and retention must still be verified on this
+board. Two long startup flashes should appear only once; their recurrence
+after each input would indicate rebooting. A known 64-byte RAM pattern is
+checked on wake, with repeating error 6 on mismatch. This does not fully test
+SRAM. No artificial minimum interval is imposed on A2; it saves a partial
+batch/marker and gives its normal two short success flashes.
+
+The build uses 32-event batches. Nine STOP/STANDBY/SD/USB configurations build,
+host event/chip-ID/FAT tests pass, and invalid STANDBY debug/low-RAM combinations
+are rejected. The SD STANDBY binary uses 9,068 bytes flash and 1,156 bytes static
+RAM. The default field mode remains low-power STOP. The user subsequently
+flashed this build; the November 30 failure results are below. PPK2 tests must disconnect
+Testus entirely so its powered draw or signal wiring does not affect the reading.
+See the [README](README.md#experimental-standby-logger-with-ram-retained)
+for build, measurement and restore commands.
+
+### STANDBY trial restarts on each input — November 30, 2026
+
+The user built/deployed `SLEEP_MODE=standby LOG_BUFFER_LENGTH=32` and reported:
+
+| Window | Average current | Peak current | Duration | Total charge |
+| --- | ---: | ---: | ---: | ---: |
+| Idle between input activity | 145 µA | Not reported | — | — |
+| Each A0 closure | 3.01 mA | 12.75 mA | ~1.75 s | 5.32 mC |
+
+No distinct change was observed at 32 inputs. The user then confirmed that
+**two long startup flashes recur on every A0 closure**. This identifies
+application restart rather than the intended resume at the wait instruction.
+The startup flashes alone occupy one second, followed by RTC/SD setup. ch32fun
+startup clears `.bss`, including `batch_count`, so physically retaining RAM
+does not preserve the live application's batch across this restart. The input
+that caused the restart may also be lost before interrupts are configured.
+
+The initial non-reset-wake assumption came from shared-reference-manual 2.3.4.
+However, the [CH32V203-specific datasheet, section 2.5.6](https://akizukidenshi.com/goodsaffix/CH32V203.pdf)
+describes STANDBY wake generating a reset. A
+[WCH-authored CH32V203 note](https://www.cnblogs.com/wchmcu/p/17732350.html)
+also describes reset after external-event STANDBY wake. The observed restart
+means this experiment has not demonstrated a usable retained-context path.
+The precise hardware reset cause was not read; do not claim every possible
+STANDBY configuration must behave identically.
+
+If compared with the earlier 173 µA STOP reading under matching conditions,
+idle savings are only 28 µA. At one input every five seconds, subtracting
+idle overlap gives `(5320 - 145*1.75) = 5066 µC` extra per input and an inferred
+average of `145 + 5066/5 = 1158 µA`, about **1.16 mA**, before separate SD-write
+costs. This is an estimate from a single activity window, not a measured
+long-run average. Card model and supply voltage were not restated in this
+report. The STANDBY result is a failed logger experiment, not a deployment
+power improvement. Restore `SLEEP_MODE=stop LOG_BUFFER_LENGTH=32 ./deploy.sh`.
+Default STOP behavior is unchanged. Fixing reset-based STANDBY would require
+a deliberate startup/state/wake-event design, not just omitting the LED flashes.
 
 Use the [PPK2 source-meter instructions](https://docs.nordicsemi.com/r/bundle/ug_ppk2/page/ug/ppk/measure_current_source_meter.html)
 and its current and accuracy ranges. The simple average-current approximation

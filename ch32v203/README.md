@@ -12,6 +12,9 @@ and PA7 MOSI. PA0 is the sensor input, PA2 is the manual flush input, and the
 blue LED is on PA15.
 [Board maker's schematic and documentation](https://github.com/wuxx/nanoCH32V203).
 
+For scheduled overnight contact simulations with a second board, see
+[Testus](testus/README.md).
+
 ## Connect and prepare
 
 1. With power disconnected, connect a **voltage-free** reed switch between PA0
@@ -101,8 +104,10 @@ the host-native USB programmer on the computer you're using; don't copy a macOS
 make, for example `make build CH32FUN_ROOT=/path/to/ch32fun`, and use that
 checkout's `minichlink` path in the commands below.
 
-Field builds and plain `./deploy.sh` default to `STOP_POWER=low`: the tested
-low-power MCU regulator during STOP, with normal RAM retention voltage.
+Field builds and plain `./deploy.sh` default to **`SLEEP_MODE=stop`
+and `STOP_POWER=low`**: the tested low-power MCU regulator during STOP,
+with normal RAM retention voltage. STANDBY requires an explicit
+`SLEEP_MODE=standby` override; it is not selected by a default deployment.
 Use `STOP_POWER=normal` for the earlier regulator setting when comparing
 measurements. `DEBUG_USB=1` automatically selects compatible normal settings
 and stays awake; its existing command needs no STOP override.
@@ -271,6 +276,75 @@ Include a known pause between some tips and check their timestamp spacing.
 The earlier regulator setting remains available for comparison with
 `SD_ENABLED=1 DEBUG_USB=0 STOP_POWER=normal LOG_BUFFER_LENGTH=32 ./deploy.sh`.
 `make clean` removes this variant's generated files along with the others.
+
+### Experimental STANDBY logger with RAM retained
+
+**November 30 result: this build restarts on each A0 closure and is unsuitable
+for event logging.** The two long startup flashes recur, clearing the RAM
+batch through normal startup. Measured idle was 145 µA, but each A0 activity
+used about 5.32 mC over 1.75 seconds. Use the default low-power STOP build:
+
+```sh
+SLEEP_MODE=stop LOG_BUFFER_LENGTH=32 ./deploy.sh
+```
+
+The STANDBY commands below are retained for reproducing the failed experiment.
+
+The November 28 overnight Rainus/Testus run logged the expected number of
+events on USB power. That validates the reported count for that run; it is
+not a measurement of battery operation or STANDBY. Earlier STANDBY measurements
+used the non-logging power-floor programs below, with RTC and RAM retention off.
+
+To try STANDBY in the full logger while keeping the RTC and buffered events:
+
+```sh
+make -B build SLEEP_MODE=standby LOG_BUFFER_LENGTH=32
+SLEEP_MODE=standby LOG_BUFFER_LENGTH=32 ./deploy.sh
+```
+
+This produces `rainus_standby.bin`. It requests normal-voltage retention for
+the C8T6's full 20 KB RAM: timestamps, queue, SD file cursor and stack all
+need to survive. The RTC, SD initialization, batching and A2 save stay active.
+It uses the existing A0/A2 falling-edge **event** wake path; dedicated PA0
+WKUP is disabled. The
+[WCH reference manual](https://atta.szlcsc.com/upload/public/pdf/source/20250114/3020F1FD898AACEC1298F6176560F8E0.pdf)
+sections 2.3.4 and 2.4.1 describe event wake without reset and the D6 variant's
+20 KB retention bit. These were the paths this experiment asked the chip to
+use; the observed wake path resets instead. The CH32V203-specific
+[datasheet, section 2.5.6](https://akizukidenshi.com/goodsaffix/CH32V203.pdf)
+also describes a reset on STANDBY wake. The shared reference-manual wording
+does not establish successful non-reset wake on our board.
+
+With LED indications enabled, expect **two long flashes once at startup**.
+If they recur after every input, the chip is restarting instead of resuming
+and this experiment is not preserving the logger's run. A2 success is still
+two short flashes after saving. Six repeating error flashes mean a 64-byte
+RAM test pattern changed; this is a small check, not a test of every RAM byte.
+Other error groups retain their existing meanings. The temporary A2 minimum
+clock-spacing test is not included in this STANDBY build.
+
+For the first measurement, power off and disconnect **all Testus wires** and
+Rainus USB. Use the same card and PPK2 alone at 5 V. Wait 30 seconds after
+startup, record idle current, then make three deliberate A0 closures several
+seconds apart. Press A2 once, check its acknowledgment and return to idle,
+then power off and verify three sensor rows plus the collection marker.
+If this works, test a full 32-event automatic batch and repeat the short
+Testus sequence before another overnight run. Testus shares the 5 V rail in
+its normal setup; leaving it connected would include its draw in PPK2 readings.
+
+The SD socket remains powered, so this is not expected to reproduce the
+old 32 µA RTC-off/RAM-off floor. `STOP_POWER` selects the regulator for STOP;
+the STANDBY experiment uses normal RAM voltage and does not accept `low_ram`.
+`DEBUG_USB=1` is also excluded. A no-SD counterpart can be built with
+`SD_ENABLED=0 SLEEP_MODE=standby`; it discards batches and saves no records.
+
+STOP remains the field default. To restore the tested 32-event STOP logger:
+
+```sh
+SLEEP_MODE=stop LOG_BUFFER_LENGTH=32 ./deploy.sh
+```
+
+`make clean` removes the STANDBY variants' generated files too.
 
 ### Standby power-floor experiment
 

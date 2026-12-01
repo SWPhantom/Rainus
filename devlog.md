@@ -1330,3 +1330,97 @@ confirmed matching default/override binaries and forwarded settings, invalid
 combinations were rejected before programming, and source-fallback, POSIX shell
 syntax and cleanup checks passed. README and power notes reflect the new
 defaults and preserve commands for the earlier measurements.
+
+2026-11-28 morning — Overnight Rainus/Testus count success; STANDBY logger prepared
+
+The user reported that the overnight Rainus/Testus run logged the expected
+number of events on USB-C shore power. Exact counts, duration and build ID were
+not given. Testus currently defaults to 5,760 tips plus six collection markers,
+but these source defaults are not a substitute for the run's actual counts.
+The report supports repeated input capture/SD logging under that power setup;
+it is not a battery-current measurement or a STANDBY test.
+
+Prior STANDBY experiments were power-floor programs: 32 µA with no card, RTC,
+RAM retention and input wake off; about 1–1.14 mA with the old Gigastone card.
+They did not preserve/log events. Added an experimental full logger selected
+by `SLEEP_MODE=standby`, with STOP still the field default. It uses the same
+WFE/PA0/PA2 external-event wake sequence, retains normal-voltage RAM using
+`PWR_CTLR` bit 16 and leaves RTC/SD/batching/A2 behavior enabled. The WCH manual
+section 2.4.1 explicitly maps that bit to the full 20 KB on CH32V20x_D6, while
+section 2.3.4 documents event wake resuming like STOP rather than resetting.
+Dedicated WKUP is disabled to keep the existing pull-up/switch-to-GND wiring.
+
+Two long flashes once at startup make unexpected per-event resets visible.
+A 64-byte known RAM pattern is checked after waking; error 6 means a mismatch.
+That is not full SRAM coverage. Unlike the earlier no-SD STOP diagnostics,
+this full logger has no A2 minimum-clock-spacing test. This first experiment
+keeps RAM at normal voltage, excludes awake USB debug, and keeps the SD socket
+powered. The no-SD counterpart is available but discards events.
+
+`make -B build SLEEP_MODE=standby LOG_BUFFER_LENGTH=32` produced
+`rainus_standby.bin` (9,068 bytes flash, 1,156 bytes static RAM), build timestamp
+1795896654. All nine supported STOP/STANDBY/SD/USB configurations build; host
+event/debounce, chip-ID and FAT16/FAT32 tests pass. Invalid sleep combinations
+are rejected and cleanup removes the new generated products. Deployment selects
+separate STANDBY binaries and keeps the default STOP names/settings.
+
+Requested Rainus alone in USB1 bootloader mode, with Testus and PPK2 disconnected.
+The first hardware trial will use PPK2-only 5 V and the same card: settled idle,
+three spaced tips, A2 partial flush and CSV/marker verification, then a full
+automatic batch if successful. Hardware flash and results are pending. Restore
+with `SLEEP_MODE=stop LOG_BUFFER_LENGTH=32 ./deploy.sh`. README and power notes
+include these commands and the distinction from the earlier 32 µA floor.
+
+2026-11-30 — STANDBY trial restarts on A0; unsuitable for current logger
+
+The user built and flashed using `SLEEP_MODE=standby LOG_BUFFER_LENGTH=32`.
+They measured **145 µA idle** and, per apparent non-write A0 activity,
+**3.01 mA average / 12.75 mA peak / about 1.75 s / 5.32 mC**. No distinct
+power change appeared when 32 inputs had occurred. Card model, supply voltage
+and resulting CSV were not supplied with this report.
+
+Asked whether the experimental startup flashes recur; the user confirmed
+**two long startup flashes repeat on every A0 closure**. Thus this is a restart,
+not the intended wake/resume path. Our startup indication occupies one second;
+the rest can include normal RTC/SD setup. ch32fun's reset handler clears `.bss`
+before `main()`, including Rainus's batch count and input queue. Enabling RAM
+retention does not skip that initialization, so the current design cannot
+accumulate a 32-event batch through these resets. The waking edge may also be
+lost when startup configures and clears interrupt flags.
+
+The shared reference manual's non-reset event-wake paragraph motivated the
+experiment. The CH32V203-specific datasheet (2.5.6) and a WCH-authored CH32V203
+STANDBY note instead describe reset on wake, agreeing with the observed startup
+sequence. The hardware reset-cause flags were not read, so the exact cause/path
+is not isolated. The observed configuration is demonstrably unsuitable for
+the current in-RAM logger; this does not prove every STANDBY design impossible.
+
+For matching card/supply conditions, 145 µA vs the prior 173 µA saves only
+28 µA idle. The measured activity costs about 5066 µC above its own idle
+overlap. At one input per five seconds that implies about **1.16 mA average**
+before separate writes, far worse than the functioning STOP logger. Kept the
+measurements separate from normal logging/batch-charge fits. The card/setup
+comparison remains provisional until restated.
+
+Recommended restoring `SLEEP_MODE=stop LOG_BUFFER_LENGTH=32 ./deploy.sh`.
+Marked the STANDBY mode as an unsuccessful experiment in source comments,
+README and power table; did not change its behavior or the working STOP
+default. A reset-based redesign would need explicit startup, retained state
+and wake-event handling. Merely removing the long flashes would hide evidence
+and reduce measured charge without fixing logging. No new flash was performed.
+
+2026-11-30 — Confirmed plain deploy selects STOP
+
+At the user's request, checked plain `./deploy.sh` after the failed STANDBY
+trial. It already defaulted to STOP; consolidated that choice into one explicit
+`sleep_mode=${SLEEP_MODE:-stop}` value used for validation, status output and
+the build command. Makefile default remains `SLEEP_MODE=stop`. The standard
+field deployment selects `STOP_POWER=low` and flashes `rainus_low.bin`.
+STANDBY still requires an explicit override for reproducing the experiment.
+
+Mock deployments passed for unset/empty/default STOP, explicit STOP at batch
+32, USB debug and explicitly selected STANDBY; invalid modes fail before
+programming. POSIX shell syntax and a Makefile dry run confirmed default
+`RAINUS_STANDBY=0` / `RAINUS_STOP_POWER=1`. Updated the README. No hardware
+flash was performed; `LOG_BUFFER_LENGTH=32 ./deploy.sh` restores the working
+STOP configuration with the bench-tested batch length.

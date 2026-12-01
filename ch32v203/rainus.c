@@ -6,6 +6,10 @@
 //   A2 interrupt: timestamp/debounce a collection request in that SAME queue.
 //   Main loop: take inputs in order; save full batches or a manual collection.
 //   No work: enter STOP sleep (RAM retained), except in the USB debug build.
+//   SLEEP_MODE=standby substitutes experimental event-woken STANDBY with RAM
+//   retained. It must resume at the wait instruction, not reboot on each tip.
+//   Nov. 30 hardware result: this experiment DOES reboot on A0. It is kept
+//   for investigation; use the default STOP mode for working event logging.
 // The interrupt handlers do not write to SD. They can capture new inputs
 // while the main loop waits for an earlier SD operation to finish.
 // SD_ENABLED=0 builds a power diagnostic: keep RTC, inputs, RAM batching and
@@ -20,6 +24,16 @@
 #endif
 #if RAINUS_SD_ENABLED != 0 && RAINUS_SD_ENABLED != 1
 #error RAINUS_SD_ENABLED must be 0 or 1.
+#endif
+// Makefile SLEEP_MODE selects this boolean. The tested field default is STOP.
+#ifndef RAINUS_STANDBY
+#define RAINUS_STANDBY 0
+#endif
+#if RAINUS_STANDBY != 0 && RAINUS_STANDBY != 1
+#error RAINUS_STANDBY must be 0 or 1.
+#endif
+#if RAINUS_STANDBY && RAINUS_DEBUG_USB
+#error The STANDBY experiment requires DEBUG_USB=0.
 #endif
 // Makefile STOP_POWER: normal=0, low=1, low_ram=2. Low-power regulator mode
 // is the field default, with or without SD. USB debug stays awake and selects
@@ -40,6 +54,14 @@
 #if RAINUS_STOP_POWER == 2 && RAINUS_SD_ENABLED
 #error The low-voltage RAM experiment requires SD_ENABLED=0.
 #endif
+#if RAINUS_STANDBY && RAINUS_STOP_POWER == 2
+#error The STANDBY experiment uses normal RAM voltage; low_ram is STOP-only.
+#endif
+// Keep the original no-SD STOP checks separate from the new STANDBY test.
+// STANDBY checks RAM after waking; its RTC is verified through logged times,
+// without imposing an artificial minimum interval between A2 flushes.
+#define RAINUS_NO_SD_STOP_TEST (RAINUS_STOP_POWER && !RAINUS_SD_ENABLED && !RAINUS_STANDBY)
+#define RAINUS_CHECK_SLEEP_RAM (RAINUS_STANDBY || RAINUS_NO_SD_STOP_TEST)
 
 #include "ch32fun.h"
 #if RAINUS_SD_ENABLED
@@ -80,6 +102,11 @@
 // WCH reference manual 2.4.1: PWR_CTLR bit 20 lowers RAM retention voltage
 // when LPDS is enabled. This bit has no name in this ch32fun header version.
 #define RAM_LOW_VOLTAGE_IN_STOP         (1u << 20)
+// WCH manual 2.4.1, bit 16 (R2KSTY): despite its name, this retains the full
+// 20 KB on our CH32V203C8T6 (CH32V20x_D6). On other variants it retains 2 KB.
+// All RAM matters here: buffered tips, SD cursor, interrupt queue AND stack.
+// Retaining physical RAM does not prevent startup code clearing it on reset.
+#define KEEP_RAM_POWERED_IN_STANDBY     (1u << 16)
 
 // These numbers are also the repeating LED error codes and USB error values.
 typedef enum {
@@ -112,14 +139,17 @@ static uint32_t batch[LOG_BUFFER_LENGTH];
 static volatile uint32_t batch[LOG_BUFFER_LENGTH];
 #endif
 static unsigned batch_count;
-// Extra RAM/clock probes belong only to the no-SD power diagnostics.
+// The STANDBY experiment and no-SD STOP tests check a known RAM pattern.
 // The SD logger uses normal A2 flush behavior, without a spacing test.
-#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+#if RAINUS_CHECK_SLEEP_RAM
 // A small, explicit retention test, not a check of every byte of SRAM.
 // An arbitrary alternating-bit pattern plus each index gives distinct words.
-enum { SLEEP_PROBE_WORDS = 16, PROBE_CLOCK_ADVANCE_SECONDS = 2 };
+enum { SLEEP_PROBE_WORDS = 16 };
 #define SLEEP_PROBE_PATTERN UINT32_C(0x5aa5a55a)
 static volatile uint32_t sleep_probe[SLEEP_PROBE_WORDS];
+#endif
+#if RAINUS_NO_SD_STOP_TEST
+enum { PROBE_CLOCK_ADVANCE_SECONDS = 2 };
 static uint32_t last_probe_second;
 #endif
 #if RAINUS_DEBUG_USB
@@ -198,12 +228,11 @@ static void stop_with_error(logger_error_t error)
     }
 }
 
-#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+#if RAINUS_CHECK_SLEEP_RAM
 static void initialize_sleep_probe(void)
 {
     for (unsigned i = 0; i < SLEEP_PROBE_WORDS; ++i)
         sleep_probe[i] = SLEEP_PROBE_PATTERN ^ i;
-    last_probe_second = clock_seconds();
 }
 
 static void check_sleep_probe(void)
@@ -212,7 +241,9 @@ static void check_sleep_probe(void)
         if (sleep_probe[i] != (SLEEP_PROBE_PATTERN ^ i))
             stop_with_error(ERROR_RAM_RETENTION);
 }
+#endif
 
+#if RAINUS_NO_SD_STOP_TEST
 // For these diagnostics only, wait at least three seconds between A2 presses.
 // Requiring two whole RTC seconds of progress checks the clock across idle
 // periods; the brief acknowledgment flashes alone cannot satisfy that check.
@@ -312,11 +343,24 @@ static inline void compiler_barrier(void)
 // wake request, not the input_event_t object we later put in our RAM queue.
 // This QingKe core uses the RISC-V `wfi` instruction for BOTH WFI and WFE;
 // WAIT_INSTRUCTION_USES_EVENTS chooses event behavior. The deep-sleep bit
-// enables the deeper wait state; PWR->CTLR selects STOP rather than standby.
-// STOP retains our RAM.
+// enables the deeper wait state; PWR->CTLR selects STOP or experimental
+// STANDBY. The same event sequence is used for both.
 static void sleep_until_switch_event(void)
 {
-#if RAINUS_STOP_POWER == 0
+#if RAINUS_STANDBY
+    // The shared WCH manual describes a non-reset EXTI event path. However,
+    // our Nov. 30 trial rebooted on A0, matching the device datasheet's reset
+    // description. This is an unsuccessful logger experiment, not a working
+    // resume path. Keep it available to reproduce/investigate the failure.
+    // Dedicated WKUP remains disabled (enabling it would pull A0 down).
+    PWR->CSR &= ~PWR_CSR_EWUP;
+    // Retain all 20 KB at normal voltage before asking for STANDBY. LPDS is
+    // a STOP-only option, so leave it clear here. CWUF/CSBF clear old wake /
+    // standby status flags; EXTI still keeps any pending sensor edge.
+    PWR->CTLR &= ~(PWR_CTLR_LPDS | RAM_LOW_VOLTAGE_IN_STOP);
+    PWR->CTLR |= PWR_CTLR_PDDS | KEEP_RAM_POWERED_IN_STANDBY |
+                 PWR_CTLR_CWUF | PWR_CTLR_CSBF;
+#elif RAINUS_STOP_POWER == 0
     // PWR is the Power Control peripheral. Clear PDDS (selects standby) and
     // LPDS (low-power regulator option): use STOP with the normal regulator.
     PWR->CTLR &= ~(PWR_CTLR_PDDS | PWR_CTLR_LPDS);
@@ -345,14 +389,14 @@ static void sleep_until_switch_event(void)
     if (!(EXTI->INTFR & INPUT_LINES))
         __asm__ volatile ("wfi" ::: "memory");
     NVIC->SCTLR &= ~(INTERRUPT_CONTROLLER_DEEP_SLEEP | WAIT_INSTRUCTION_USES_EVENTS);
-#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+#if RAINUS_CHECK_SLEEP_RAM
     check_sleep_probe();
 #endif
 }
 #endif
 
 // Block until one accepted tip or flush request is available, or stop on a fault.
-// In the field build an empty queue leads to STOP, not periodic pin polling.
+// An empty queue leads to the selected sleep mode, not periodic pin polling.
 // A wake can occur without a queued timestamp (e.g. a filtered bounce), so
 // check again after waking. Return with interrupts enabled before any SD work.
 static input_event_t wait_for_event(void)
@@ -398,6 +442,13 @@ int main(void)
     chip_id_format(bytes, chip_id);
     funDigitalWrite(PA15, FUN_HIGH); // Blue LED is active LOW; start it off.
     funPinMode(PA15, GPIO_CFGLR_OUT_10Mhz_PP);
+#if RAINUS_STANDBY && RAINUS_LED_ENABLED
+    // Two LONG flashes once at startup. If these recur on every A0/A2 edge,
+    // STANDBY is resetting this board instead of resuming: the test failed.
+    for (unsigned i = 0; i < 2; ++i) {
+        led(1); Delay_Ms(250); led(0); Delay_Ms(250);
+    }
+#endif
 #if RAINUS_DEBUG_USB
     USBDSetup();
 #endif
@@ -409,8 +460,11 @@ int main(void)
 #endif
         stop_with_error(ERROR_RTC);
     }
-#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+#if RAINUS_CHECK_SLEEP_RAM
     initialize_sleep_probe();
+#endif
+#if RAINUS_NO_SD_STOP_TEST
+    last_probe_second = clock_seconds();
 #endif
     // Capture starts after the RTC is ready. Inputs can queue events while SD
     // startup is busy; the main loop processes them after log_open() finishes.
@@ -427,7 +481,7 @@ int main(void)
     // SD writes block this loop, but both input interrupts stay enabled.
     for (;;) {
         input_event_t event = wait_for_event();
-#if RAINUS_STOP_POWER && !RAINUS_SD_ENABLED
+#if RAINUS_NO_SD_STOP_TEST
         if (event.kind == EVENT_FLUSH) check_probe_clock(event.seconds);
 #endif
         if (event.kind == EVENT_TIP) batch[batch_count++] = event.seconds;

@@ -7,6 +7,9 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$script_dir"
 fun_root=${CH32FUN_ROOT:-../../ch32fun}
 programmer="$fun_root/minichlink/minichlink"
+# Plain ./deploy.sh uses the working STOP logger. STANDBY requires an
+# explicit SLEEP_MODE=standby override to reproduce the failed experiment.
+sleep_mode=${SLEEP_MODE:-stop}
 # Match the Makefile defaults: low-power STOP for field firmware, normal
 # for the always-awake USB debug build. An explicit STOP_POWER wins.
 if [ "${DEBUG_USB:-0}" = 1 ]; then
@@ -33,6 +36,23 @@ case "$stop_power" in
         firmware="${firmware}_${stop_power}"
         ;;
     *) echo "STOP_POWER must be normal, low or low_ram." >&2; exit 1 ;;
+esac
+# STANDBY uses its own binary and normal-voltage RAM retention. STOP_POWER
+# only chooses the regulator for STOP, so discard that filename suffix here.
+case "$sleep_mode" in
+    stop) ;;
+    standby)
+        if [ "${DEBUG_USB:-0}" != 0 ] || [ "$stop_power" = low_ram ]; then
+            echo "STANDBY requires DEBUG_USB=0 and normal RAM voltage (no low_ram)." >&2
+            exit 1
+        fi
+        if [ "${SD_ENABLED:-1}" = 0 ]; then
+            firmware=rainus_no_sd_standby
+        else
+            firmware=rainus_standby
+        fi
+        ;;
+    *) echo "SLEEP_MODE must be stop or standby." >&2; exit 1 ;;
 esac
 
 if [ ! -f "$fun_root/ch32fun/ch32fun.mk" ]; then
@@ -65,10 +85,11 @@ printf 'Build time (UTC): %s (Unix %s)\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" 
 echo "Check that the computer clock is correct; compiling..."
 printf 'Automatic batch length: %s events\n' "${LOG_BUFFER_LENGTH:-10}"
 printf 'STOP power setting: %s\n' "$stop_power"
+printf 'Idle sleep mode: %s\n' "$sleep_mode"
 if [ "${SD_ENABLED:-1}" = 0 ]; then
     echo "NO-SD POWER DIAGNOSTIC: RTC and inputs stay on; batches are discarded, never saved."
 fi
-make -B build "DEBUG_USB=${DEBUG_USB:-0}" "SD_ENABLED=${SD_ENABLED:-1}" "STOP_POWER=$stop_power" "LOG_BUFFER_LENGTH=${LOG_BUFFER_LENGTH:-10}" "CH32FUN_ROOT=$fun_root" "BUILD_UNIX_TIME=$build_epoch"
+make -B build "DEBUG_USB=${DEBUG_USB:-0}" "SD_ENABLED=${SD_ENABLED:-1}" "STOP_POWER=$stop_power" "SLEEP_MODE=$sleep_mode" "LOG_BUFFER_LENGTH=${LOG_BUFFER_LENGTH:-10}" "CH32FUN_ROOT=$fun_root" "BUILD_UNIX_TIME=$build_epoch"
 echo "Flashing Rainus firmware..."
 "$programmer" -C isp -w "$firmware.bin" flash -b
 echo "Flash complete. The board should reboot; see README.md for field and USB debug modes."
