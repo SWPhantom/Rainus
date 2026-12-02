@@ -701,6 +701,55 @@ reports that conventional aluminum electrolytic capacitor seals can degrade in
 immersion. Do not infer from this that the nano board necessarily uses that
 capacitor type: identify the actual parts first.
 
+### Battery-powered mineral-oil trial — started December 1, 2026
+
+At **00:06 PST / 08:06 UTC**, the user started Rainus and Testus with a clean
+Eastbull 4 GB card, three series-connected Duracell D cells measuring **4.39 V**,
+and both boards plus the cells submerged in Walgreens laxative mineral oil.
+The cells came from a couple of packs; their product line and prior use were
+not specified. Pack power goes directly into Testus's 5V/GND headers, then
+from its other 5V/GND headers to Rainus. No converter was described. Exact oil
+product, container/closure, individual cell voltages and loaded/unloaded voltage
+measurement conditions were not supplied.
+
+Both default deployment scripts were used. Rainus therefore requests low-power
+STOP with normal RAM voltage and batches **ten**, not 32, events. Testus's
+checked defaults generate 5,760 tips and six A2 markers, nominally finishing
+around **08:06:20 PST** that morning, subject to startup offset and clock drift.
+With an initially clean file and no resets/extra inputs, expect **5,767 CSV
+lines including the header**. See the [devlog](../devlog.md) for the detailed
+start record and timing expectations.
+
+At **18:35 PST on December 1** (18 h 29 min after the start), the user reported
+**4.33–4.34 V after two Testus rounds**: a 50–60 mV change from the initial
+4.39 V. The user subsequently clarified that voltage was measured with the
+pack **still connected to both boards**, whereas earlier practice measured the
+pack disconnected. The initial reading was not explicitly labelled as loaded.
+Loaded voltage is useful, but the 50–60 mV change is not a load-matched capacity
+or service-life measurement. Testus draw and the second-round restart method
+remain unspecified; compare future voltages under the same load conditions.
+
+The supplied SD file was audited and preserved at
+`experiments/2026-12-battery-oil/rainlog_2026-12-01_a7f9cb10.txt`. Its first
+11,533 lines contain **two complete runs of exactly 5,760 tips and six markers
+each**, with no malformed rows or timestamp reversals inside either run.
+Tip intervals are overwhelmingly five seconds (only four/six-second exceptions).
+This supports successful count/cadence operation in the battery/oil setup.
+
+The entire file has 11,592 lines: 11,572 tips, 19 markers and one header.
+The excess is two later tip/marker pairs and a subsequent 50-tip partial run
+with five startup markers. At that partial run, RTC time rolls back to the
+initial build-time range. The user reported that handling may have interrupted
+power to one or both boards, consistent with that later restart. Treat this
+portion separately from the two complete successful runs. The precise cause
+was not instrumented; post-immersion inspection has not been reported.
+
+This trial combines battery supply, oil exposure and two
+powered boards; it is not an isolated Rainus current/runtime measurement.
+Testus continues drawing power after its event sequence ends. Successful
+completion would establish this trial's functional result, not long-term
+material compatibility, waterproofing, or a guaranteed battery service life.
+
 One candidate for no-board-modification trials is a dry sealed inner enclosure,
 assembled in low humidity with fresh indicating desiccant, inside a larger
 drip shield; put a strain-relieved cable through a designed sealed gland or
@@ -711,3 +760,31 @@ and temperature over wet/dry and temperature cycles. A dry dye or moisture
 indicator can help distinguish bulk water entry from vapor exposure. Reserve
 space for desiccant, battery, and a cable bend; never use an oven or wet testing
 on an energized lithium battery without a purpose-designed procedure.
+
+## Seattle outdoor rain-gauge trial — log reviewed December 1, 2026
+
+Separately from the D-cell/oil trial, the user ran an actual rain gauge outside
+their Seattle home. Rainus and one 18650 were under a bucket, with the rain
+gauge on top. The cell supplied the **5V/GND headers directly**. The user
+reported a loose Dupont power lead slipping off its pin; this was the observed
+termination, not measured cell depletion. Exact deployment/interruption times,
+battery capacity/protection/voltages and SD card model were not supplied.
+
+The archived log is
+`experiments/2026-11-seattle-outdoor/rainlog_received_2026-12-01_716445c4.txt`.
+It contains **230 valid sensor records, one header and no collection markers**,
+all from chip `CDAB207B0FBCFCE239E339E3`, build `1795571545`. Recorded events
+run from **Nov. 24, 17:53:00 to Nov. 30, 12:41:16 PST** (5 d 18 h 48 min 16 s).
+Times strictly increase; the minimum saved interval is 27 seconds, with no
+rapid repeat clusters. The first record is 35 seconds after build time and
+may be a bench input, so the timestamp span is not a measured outdoor runtime.
+The build predates the latest low-power default; its exact sleep settings
+cannot be verified from the CSV.
+
+The count fits 23 ten-event batches. A count divisible by ten does not prove
+1–9 lost events: a disconnect between completed writes could leave **0–9**
+buffered tips, with no way to determine the number from this file. In-progress
+write loss can differ. There is no independent rain-tip count or per-tip depth
+calibration in the report. This trial adds useful natural-input evidence and
+identifies power-connector retention as a field issue; it does not establish
+battery capacity, remaining service life or cave moisture resistance.

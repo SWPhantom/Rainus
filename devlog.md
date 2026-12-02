@@ -1424,3 +1424,197 @@ programming. POSIX shell syntax and a Makefile dry run confirmed default
 `RAINUS_STANDBY=0` / `RAINUS_STOP_POWER=1`. Updated the README. No hardware
 flash was performed; `LOG_BUFFER_LENGTH=32 ./deploy.sh` restores the working
 STOP configuration with the bench-tested batch length.
+
+2026-12-01 00:06 PST — Three-D-cell / mineral-oil Rainus + Testus run started
+
+The user started this run at **00:06 Tuesday, December 1, 2026**, recorded in
+the session's America/Los_Angeles timezone (**08:06 UTC**). The starting
+series-pack voltage was **4.39 V**; whether that reading was under load was not
+specified. Both boards were flashed using their default `./deploy.sh`, and
+the SD card started clean.
+
+| Item | Reported setup |
+| --- | --- |
+| Battery pack | Three Duracell D cells in series, taken from a couple of packs |
+| Power connection | Pack positive/negative directly to Testus 5V/GND headers; Testus's other 5V/GND headers daisy-chain to Rainus 5V/GND |
+| SD card | Eastbull 4 GB |
+| Immersion | Cells, Rainus and Testus all submerged in mineral oil |
+| Oil | Walgreens laxative mineral oil; exact product/SKU not supplied |
+| Rainus firmware defaults | `SD_ENABLED=1`, `DEBUG_USB=0`, `SLEEP_MODE=stop`, `STOP_POWER=low`, **10-event batches** |
+| Testus source defaults | 100 ms pulses, five startup flushes, 5,760 tips at nominal five-second intervals, one final flush |
+
+Duracell product line/chemistry, individual cell voltages, prior cell use,
+oil SKU/ingredients, container/closure and firmware build IDs were not supplied.
+Being from multiple packs does not establish that the cells have different
+ages or states of charge. This is a running functional/immersion trial, not
+evidence yet of battery/oil compatibility or long-term enclosure performance.
+
+With the checked source defaults and no extra inputs/resets, expect:
+
+- **5,760 sensor rows + six collection markers + one header = 5,767 CSV lines.**
+- Five startup markers at nominal 10/12/14/16/18 seconds after Testus starts.
+- First tip at nominal **00:06:23 PST**.
+- Last tip at nominal **08:06:18 PST**, then the final flush at **08:06:20 PST**.
+- At Rainus's default batch size ten, 576 full automatic saves; the final
+  A2 request still writes its marker even though the timestamp batch is empty.
+
+These wall-clock predictions assume power-up near the reported start and
+Testus's timer running at its nominal rate. Startup offsets and clock drift
+can shift completion time. Rainus's RTC can also have a compile-time/power-loss
+offset, so the wall-clock start does not independently establish its absolute
+timestamp accuracy. Event count, marker count and spacing remain separate checks.
+
+Testus stops generating inputs after its final flush but remains powered with
+its completion indication. The battery supplies **both boards**, including
+Testus's active waiting and LEDs; do not use this setup's battery lifetime as
+Rainus-only field-runtime evidence. The run result, final pack voltage, CSV
+counts/timestamps and post-immersion condition are pending. No firmware or test
+settings were changed while this run was underway.
+
+2026-12-01 18:35 PST — Battery/oil test checkpoint after two Testus rounds
+
+The user reported **4.33–4.34 V** across the three-D-cell pack after two rounds
+of the Testus test. This checkpoint is **18 hours 29 minutes** after the
+00:06 PST start (checkpoint UTC: **2026-12-02 02:35**). Relative to the reported
+4.39 V start reading, the pack voltage is **50–60 mV lower**.
+
+The setup remains the recorded Duracell series pack, Rainus plus Testus,
+Eastbull 4 GB card and Walgreens mineral-oil immersion. Testus consumption has
+not been characterized. Load/rest/temperature conditions of the two voltage
+measurements, the method of restarting the second round, and uninterrupted
+power continuity were not specified. This is a combined-system voltage
+checkpoint, not a measured capacity loss or a Rainus-only runtime estimate;
+do not extrapolate battery exhaustion linearly from the voltage change.
+
+The user reported two test rounds, not verified CSV counts in this message.
+If both complete default sequences were retained in the same initially clean
+file without extra inputs, expect **11,520 sensor rows, 12 collection markers
+and one header (11,533 lines total)**. Counts/timestamp continuity and post-immersion
+condition remain to be checked. This datapoint is useful context for the
+battery-powered immersion trial even though it does not isolate either
+board's power consumption. No firmware or test settings were changed.
+
+2026-12-01 — SD audit: two complete battery/oil runs; later handling interruption
+
+Read `/Volumes/RAINUS/RAINLOG.TXT` without modifying the card. Preserved a
+byte-identical copy at
+`ch32v203/experiments/2026-12-battery-oil/rainlog_2026-12-01_a7f9cb10.txt`
+(555,761 bytes; SHA-256
+`a7f9cb10af0d93f684dcaef92d09b2292c3c9653cd190f32b485be17326a346f`).
+All **11,592 physical/CSV lines** parse cleanly with three fields: one header,
+**11,572 sensor rows and 19 collection markers**. Every sensor row has factory
+ID `CDABF97A0FBCD5E239E339E3` and build timestamp `1796112337`.
+
+| Portion of file | Physical lines (header is line 1) | Sensor rows | Collection markers | Recorded sensor-time range, PST |
+| --- | --- | ---: | ---: | --- |
+| Complete Testus run 1 | 2–5,767 | **5,760** | **6** | Dec. 1 00:05:59–08:05:55 |
+| Complete Testus run 2 | 5,768–11,533 | **5,760** | **6** | Dec. 1 09:49:43–17:49:39 |
+| Two later event/marker pairs | 11,534–11,537 | 2 | 2 | Dec. 1 18:28:17 and 18:30:09 |
+| Later partial sequence after clock rollback | 11,538–11,592 | 50 | 5 | Clock reports 00:05:59–00:10:04 again |
+
+**Both complete runs match the expected counts exactly.** Run 1 has 5,758
+five-second tip intervals and one six-second interval; run 2 has 5,756
+five-second intervals, two six-second intervals and one four-second interval.
+Neither complete run has a timestamp reversal, zero interval or long gap
+within its tip sequence. Each tip sequence spans 28,796 recorded seconds,
+versus a nominal 28,795 seconds between 5,760 five-second-spaced tips. This
+checks relative timing between the boards, not isolated RTC accuracy against
+a trusted wall clock. All five startup markers and the final marker are
+present in each complete run.
+
+After the two complete runs, two additional tip/marker pairs appear. The next
+five startup markers repeat the initial timestamp range, beginning at
+1796112346; the preceding record was 1796178609. The clock therefore moves
+back 66,263 seconds at line 11,538. The following 50 tips are exactly five
+seconds apart, with no final marker. These extra rows are not missing/extra
+events inside either complete controlled sequence.
+
+Asked whether the extra inputs and later power cycle were intentional. The
+user said they were not intentional and that **one or both boards may have
+been disconnected/reconnected while being handled a few minutes earlier**.
+This is consistent with handling-induced inputs and a later RTC reinitialization
+after Rainus lost power. An ordinary reset with the RTC still powered should
+preserve its time; power loss can cause the implemented build-time fallback.
+The precise connection/reset cause was not measured. Keep this handling portion
+separate from the two successful controlled runs rather than labelling the
+whole trial a failure or claiming an unexplained in-run brownout.
+
+The user also clarified that the voltage was measured **across the pack while
+it was still connected to Rainus/Testus**, whereas their earlier measurement
+practice was to measure the disconnected pack. Loaded voltage is useful for
+checking what the powered system receives. The initial 4.39 V was not explicitly
+labelled as loaded/unloaded, and the readings should not be treated as a
+load-matched discharge comparison. The 50–60 mV difference can include load
+and rest effects as well as discharge; it does not quantify used capacity.
+Future comparisons should use the same connection/load conditions.
+
+This is evidence of two successful complete event-count runs on the reported
+three-D-cell/mineral-oil setup. Testus current remains unmeasured, isolated RTC
+drift and long-term material compatibility are not established, and inspection
+results were not supplied. No firmware changes or hardware flash were performed.
+
+2026-12-01 — Separate Seattle outdoor rain-gauge / single-18650 log reviewed
+
+The user supplied another `/Volumes/RAINUS/RAINLOG.TXT`, from a concurrent
+outdoor experiment at their Seattle home. This is **a different board/test
+from the D-cell/mineral-oil setup**. Rainus and one 18650 were sheltered under
+a bucket, with the actual rain gauge on top. The cell was wired directly to
+Rainus's **5V and GND**. The user does not recall the exact deployment time;
+it was outside for a few days. A power Dupont lead slipped off a pin, ending
+power/logging. Battery capacity, protection status, starting/ending voltage,
+card model, exact interruption/retrieval time and any inspection findings
+were not supplied. This was a drip-shield arrangement, not oil immersion.
+
+Read the card without modifying it and preserved a byte-identical snapshot:
+`ch32v203/experiments/2026-11-seattle-outdoor/rainlog_received_2026-12-01_716445c4.txt`
+(11,079 bytes; SHA-256
+`716445c4562a5434287bda9ae1ca07b44b3d680508ff1a4b4fbe700ec8452e5d`).
+
+| Check | Result |
+| --- | --- |
+| Header + records | 231 lines: one header and **230 valid sensor rows** |
+| Collection markers | None |
+| Factory chip ID | `CDAB207B0FBCFCE239E339E3` throughout |
+| Build timestamp | `1795571545` — Nov. 24, 2026, **17:52:25 PST** |
+| First saved event | `1795571580` — Nov. 24, **17:53:00 PST** |
+| Last saved event | `1796071276` — Nov. 30, **12:41:16 PST** |
+| Recorded first-to-last span | **5 days, 18 hours, 48 minutes, 16 seconds** |
+| Record integrity | Three fields each; no malformed rows, clock rollbacks or duplicate timestamps |
+| Shortest saved interval | **27 seconds**; no rapid repeat clusters in this file |
+| Batch relationship | 230 is consistent with **23 ten-event batches** |
+
+Daily event counts by recorded PST date:
+
+| Date | Saved sensor rows |
+| --- | ---: |
+| Nov. 24 | 1 |
+| Nov. 25 | 58 |
+| Nov. 26 | 103 |
+| Nov. 27 | 9 |
+| Nov. 28 | 4 |
+| Nov. 29 | 19 |
+| Nov. 30 | 36 |
+| Total | **230** |
+
+These are recorded RTC times, not independently established deployment or
+power-loss times. The first saved event is only 35 seconds after the build
+timestamp and could include a bench closure; it does not prove that the unit
+was already outside then. Likewise, the final saved row need not mark when
+the lead disconnected. Dry periods, an unfinished batch and the interruption
+all limit what can be inferred from the tail. The build predates the November
+28 low-power-regulator default change; exact firmware options were not provided,
+so this is not direct field validation of the latest low-power build.
+
+The user suggested losing 1–9 buffered events because the saved count is a
+multiple of ten. Under ten-event batching, a disconnect **between completed
+writes** can instead leave **zero to nine** pending tips. The multiple alone
+does not prove any loss or reveal its size; loss during a write can differ.
+There is no independent gauge-event reference count, so missed/extra physical
+tips and rainfall depth cannot be established from this file alone. The saved
+data shows no rapid duplicate clusters, but does not prove the switch never bounced.
+
+This is useful natural-input/outdoor/battery evidence alongside the controlled
+Testus runs. The reported terminating fault was **mechanical power-connector
+retention**, not demonstrated battery exhaustion. It highlights power-lead
+retention/strain relief as a concrete field-reliability issue. No firmware or
+hardware changes were made during this review.
