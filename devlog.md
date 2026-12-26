@@ -1618,3 +1618,143 @@ Testus runs. The reported terminating fault was **mechanical power-connector
 retention**, not demonstrated battery exhaustion. It highlights power-lead
 retention/strain relief as a concrete field-reliability issue. No firmware or
 hardware changes were made during this review.
+
+2026-12-06 — Planned December paired-gauge / two-Rainus D-cell oil trial
+
+The user is preparing two Rainus boards with their default `./deploy.sh`,
+one shared pack of three series D cells and **no Testus**. Each logger will
+connect to its own rain gauge: the large, calibrated, expensive gauge used
+with earlier Rainuses, and a small inexpensive gauge that may be uncalibrated
+and is easily sourced by the user's friend in China. The outdoor Seattle setup
+will use mineral-oil immersion under a bucket, without intended direct water
+ingress. The proposed observation window is during December; actual start/end
+times and initial loaded/unloaded pack voltages have not yet been supplied.
+
+The user's three goals are to compare the gauges' outputs against historical
+Rainus data, characterize D-cell use without Testus, and observe long-term oil
+immersion outdoors. This entry is a plan, not a report that deployment has
+started or that the checks below were completed.
+
+| Item | Current plan / information still needed |
+| --- | --- |
+| Rainus defaults checked in source | SD enabled, USB debug off, `SLEEP_MODE=stop`, `STOP_POWER=low`, normal RAM voltage, **ten-event batches** |
+| Large reference gauge | Model, actual installed calibration in mm/tip and connected chip ID pending |
+| Small gauge | Model, connected chip ID and mm/tip pending |
+| Battery | Shared three-D-cell series pack; brand/condition, initial voltages and whether this reuses the earlier pack not restated |
+| Storage | Separate SD logs; card models and initial file state not yet restated |
+| Oil / shelter | Mineral oil outdoors under a bucket; exact product and which parts are immersed not yet restated |
+| Timing | Start/end clock references and actual field window pending |
+
+Asked for the board-ID-to-gauge mapping and the reference gauge's mm/tip or
+make/model. The root README links to a Davis AeroCone 6466 as an example of the
+earlier sensor, but this does not confirm the actual reference unit or its
+installed US/metric calibration; do not assign a numeric multiplier yet.
+
+Suggested protocol, **not yet reported performed**:
+
+1. Label each board/card with its gauge. Before starting, make a known number
+   of deliberate tips (for example, 20 at least one second apart) through each
+   actual gauge and verify the corresponding count. Separate these bench
+   records from the field comparison using a clean file or a start marker.
+2. Mount the collection openings level, near each other with comparable
+   height/exposure, without mutual shielding or splash/runoff contamination.
+   The [Campbell gauge manual, section 7.3](https://s.campbellsci.com/documents/us/manuals/te525.pdf)
+   supports the importance of level mounting and unobstructed exposure; it
+   does not identify either of this trial's gauges.
+3. After applying field power, press A2 on each board and record its actual
+   trusted wall-clock time. Repeat at collection before unplugging either
+   board. A2 saves the partial batch and a marker; it does not set the RTC.
+   These endpoint references help align independently initialized clocks and
+   identify drift. Record/flag any subsequent resets or power interruptions.
+4. Take unloaded pack voltage **before** starting, then loaded readings with
+   both boards powered, recording time, measurement conditions and temperature
+   if available. Avoid interrupting power mid-test to get an unloaded reading:
+   earlier handling interrupted power, rolled back RTC time and added events.
+   Secure/strain-relieve the power leads after the earlier outdoor Dupont loss.
+5. At collection, save both partial batches, note wall-clock times and loaded
+   voltage, then remove power and inspect/retrieve both cards. Record physical
+   changes to connectors, holders, boards and oil. Note freezes/snow/debris or
+   changes in gauge position when interpreting the rainfall comparison.
+
+Calibration analysis: compare counts over matched completed storms and the
+common overall interval, not individual tip times. If the reference calibration
+is `r_ref` mm/tip, estimate:
+
+`r_small = r_ref * N_ref / N_small` mm per small-gauge tip.
+
+Without confirmed `r_ref`, only a relative count factor is available. Look for
+changes between light/heavy storms before accepting one constant factor;
+[Campbell's calibration discussion](https://www.campbellsci.ca/fc500)
+describes rainfall-rate-dependent tipping-bucket spillage errors. This test
+primarily compares gauges using the same new logger firmware. It does not
+independently establish how accurately older ESP32 Rainus units counted.
+
+Battery analysis: unloaded/loaded **voltage is not charge consumed**. A measured
+mAh result needs current integrated over time (`Q = integral(I dt)`); a
+representative profile plus event/write counts can instead give an estimate.
+The [PPK2 documentation](https://docs.nordicsemi.com/r/bundle/ug_ppk2/page/ug/ppk/ppk_user_guide_intro.html)
+describes current/accumulated-charge measurement. The shared pack now powers
+two Rainus loads; their combined use is not a one-logger runtime measurement.
+Measurement of actual pack draw is not yet included in the reported plan.
+
+The bucket-sheltered trial can observe oil compatibility/function through
+outdoor exposure, but does not test direct rain entry, flooding or cave humidity.
+With both loggers in oil, it also lacks a dry control for attributing effects
+specifically to immersion. No firmware/configuration was changed for this plan.
+
+2026-12-06 — Paired-gauge Seattle deployment started
+
+The user reports flashing both Rainus boards at **22:56 PST on December 6**
+and deploying them outside their Seattle house at approximately **23:35 PST**.
+This starts the two-Rainus, shared three-series-D-cell trial planned above;
+there is **no Testus** in this deployment. Both boards were described as using
+their default `./deploy.sh`: low-power STOP, normal RAM voltage, SD enabled,
+USB debug disabled and ten-event automatic batches. The exact per-board build
+timestamps and chip IDs will be read from the collected logs later.
+
+| Deployment baseline | Reported value |
+| --- | --- |
+| Flash time | 2026-12-06 **22:56 PST** / 2026-12-07 **06:56 UTC**; reported to the minute, not an extracted firmware build timestamp |
+| Field start | Approximately 2026-12-06 **23:35 PST** / 2026-12-07 **07:35 UTC** |
+| Pack voltage, disconnected | **4.33 V** |
+| Pack voltage, both Rainuses connected | **4.33 V** |
+| Manual-save check | User verified blue flashes from the A2-to-GND connection before deploying; no corresponding SD records reviewed yet |
+| Loads | Two Rainus boards, each attached to a separate rain gauge; no Testus |
+| Housing | Emptied, cut Mane & Tail shampoo bottle, with the removed top partially heat-fused back to the bottom; **plenty of holes remain** |
+| Shelter / location | Housing under a bucket in front of the user's Seattle home |
+| Oil fill | Mineral oil was planned; this deployment report does not explicitly confirm the actual fill, product or immersed components. Clarification requested. |
+
+The disconnected and connected readings are identical at the reported
+precision. They establish an initial voltage baseline, not remaining capacity,
+consumed charge or absence of brief voltage dips during SD writes. Current
+battery brand/condition, SD card models, initial file contents, power-harness
+layout and exact final power-on times were not restated. In particular, the
+previous daisy-chain arrangement and proposed Y wiring are not confirmation
+of the harness actually used for this deployment.
+
+Gauge identities, pending post-test association with chip IDs:
+
+| Physical gauge | User-supplied similar product; actual model/calibration not confirmed |
+| --- | --- |
+| Large bucket sensor | [HOBO/Davis S-RGE-M002 reference](https://www.hobodataloggers.com/products/sensors/s-rge-m002) |
+| Small grey sensor | [DFRobot product 2689 reference](https://www.dfrobot.com/product-2689.html) |
+
+These are **similar-product links**, not confirmed model numbers or installed
+mm/tip calibrations. Preserve the physical gauge-to-board/card association so
+the chip IDs can be assigned after retrieval, as the user intends. No numeric
+rainfall conversion factor has been assigned.
+
+The actual deployment time is a wall-clock reference independent of the RTC.
+The firmware initializes an unpowered RTC from build time; any interruption
+between flashing and field power can therefore leave event times behind the
+wall clock. Neither the 22:56 flash report nor the A2 LED check establishes
+the clocks' exact offset at the 23:35 deployment. Compare collected build,
+event and marker timestamps with these references before aligning the two
+rainfall series; no reset or clock offset is asserted from this report alone.
+
+The bottle is a perforated housing under a drip shelter, not a sealed
+waterproof enclosure. Keep the original goals separate when reviewing the
+results: matched-gauge counts, combined battery-supply behavior and observed
+condition of the immersed/exposed hardware once the oil arrangement is
+confirmed. This records deployment conditions; no field results or new power
+measurements beyond the two voltage readings are available yet.

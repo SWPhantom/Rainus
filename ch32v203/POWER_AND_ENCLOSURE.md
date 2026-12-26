@@ -788,3 +788,64 @@ write loss can differ. There is no independent rain-tip count or per-tip depth
 calibration in the report. This trial adds useful natural-input evidence and
 identifies power-connector retention as a field issue; it does not establish
 battery capacity, remaining service life or cave moisture resistance.
+
+## Planned paired-gauge December trial — December 6, 2026
+
+The user plans to run two default Rainus builds from one three-D-cell series
+pack, without Testus, outdoors in Seattle. One uses the large calibrated
+reference gauge from earlier deployments; the other uses an inexpensive small
+gauge. The mineral-oil setup remains sheltered under a bucket. Initial loaded
+and unloaded pack voltages and the actual start time will be reported later.
+Default firmware is low-power STOP, normal RAM voltage and ten-event batches.
+
+Before interpreting results, record each gauge's board chip ID, the reference
+mm/tip, separate log/card identities, and actual wall-clock times of A2 start
+and end markers. Flush both while powered at collection so uncommitted tails
+do not bias the ratio. The calibration estimate over matched rainfall is
+`mm_per_small_tip = mm_per_reference_tip * reference_tips / small_tips`;
+check consistency between storms rather than assuming a universal factor.
+
+Voltage checkpoints track supply behavior; actual charge used needs current
+integration or an explicitly estimated power budget. This pack supplies two
+Rainus boards, so it measures their combined load. Take initial unloaded
+voltage before beginning, then avoid power interruptions for later readings.
+The prior handling reset/RTC rollback and loose outdoor power lead are concrete
+reasons to preserve/secure power and record any interruptions.
+
+This is an outdoor immersion/endurance comparison, with direct water entry
+intentionally excluded. Exact oil product, immersed components, D-cell/card
+models and inspection conditions were not restated. The start/readings and
+outcome are pending; see the December 6 devlog entry for the proposed protocol
+and the distinction between gauge calibration and historical logger accuracy.
+
+### Deployment baseline — December 6, 2026, 23:35 PST
+
+The user reports the planned pair was flashed at **22:56 PST** and placed
+outside at approximately **23:35 PST** on December 6 (December 7 **06:56 UTC**
+and **07:35 UTC**, respectively). Two default Rainus loggers share the
+three-series-D-cell pack, without Testus. Default automatic batching remains
+**ten events**, with low-power STOP and normal RAM voltage.
+
+| Measurement / condition | Deployment report |
+| --- | --- |
+| Pack disconnected | **4.33 V** |
+| Pack connected to both Rainuses | **4.33 V** |
+| Manual-save check | A2-to-GND produced blue flashes before deployment; card contents not reviewed yet |
+| Housing | Emptied/cut Mane & Tail shampoo bottle; top partially heat-fused back on with many holes remaining |
+| Exposure | Under a bucket in front of the user's Seattle house |
+| Gauges | Large bucket sensor similar to [HOBO S-RGE-M002](https://www.hobodataloggers.com/products/sensors/s-rge-m002); small grey sensor similar to [DFRobot product 2689](https://www.dfrobot.com/product-2689.html) |
+| Oil | Planned immersion; actual fill/product/immersed parts not explicitly confirmed in this checkpoint |
+
+There is no resolved loaded/unloaded voltage difference in the reported
+readings. These are voltage baselines, not a capacity or current measurement;
+SD-write transients were not characterized here. Current cell/card details
+and the actual harness arrangement were not restated. Board chip IDs will be
+mapped to the physical gauges after retrieval; the linked products do not
+establish either installed mm/tip calibration.
+
+Use the approximate **23:35 PST wall-clock start** when reviewing the eventual
+logs. RTC time can restart at build time after a power interruption, so the
+reported flash time and successful A2 LED check do not establish exact clock
+alignment. The perforated bottle relies on the bucket for shelter and is not
+a sealed enclosure. See the "Paired-gauge Seattle deployment started" entry
+in `../devlog.md` for the complete initial record.
