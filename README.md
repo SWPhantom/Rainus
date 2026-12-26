@@ -9,6 +9,13 @@ This repo contains:
 * Devlog of the project
 * TODO: Posterity Images, etc
 
+## Next-generation field logger
+
+Start with the [design brief](docs/hardware/README.md) for the agreed field requirements and service profiles.
+The [hardware evaluation](docs/hardware/evaluation.md) compares candidate architectures, costs and bench tests.
+These documents describe proposed hardware. For the existing prototype, see the
+[CH32V203 instructions](ch32v203/README.md).
+
 ## Generate sample logs
 
 With Python 3 installed on macOS, run this from the repository root:
